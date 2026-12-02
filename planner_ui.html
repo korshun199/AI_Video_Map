@@ -154,6 +154,13 @@
         </label>
         <button id="resetTrackBtn" type="button">Центр точек</button>
       </div>
+      <div class="gmap-bar">
+        <span>Масштаб точек ИИ:</span>
+        <button id="pointsZoomOut" type="button" aria-label="Уменьшить масштаб точек">−</button>
+        <input id="pointsZoom" type="range" min="0" max="14.2877" step="0.01" value="6" aria-label="Масштаб точек ИИ" style="width:160px;" />
+        <button id="pointsZoomIn" type="button" aria-label="Увеличить масштаб точек">+</button>
+        <span id="pointsZoomVal">×1</span>
+      </div>
       <div class="map-wrap">
         <canvas id="mapCanvas"></canvas>
         <div class="map-hint" id="mapHint">Точки зафиксированы | Google Maps: ЛКМ — сдвиг | Колесо — зум | ПКМ/Shift+ЛКМ — вращение</div>
