@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI_Video_Map — Привязка видео к Google Maps</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1017;
+      --panel: #131b26;
+      --border: #263345;
+      --text: #e5edf7;
+      --muted: #8fa3bc;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --orange: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, 'Ubuntu', sans-serif;
+      height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 8px 14px; background: var(--panel);
+      border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    .brand { font-weight: 700; font-size: 16px; color: var(--green); }
+    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    select, input[type="text"], button {
+      font: inherit; font-size: 13px; color: var(--text);
+      background: #0f1620; border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 10px;
+    }
+    button { cursor: pointer; font-weight: 600; transition: border-color 0.15s; }
+    button:hover { border-color: var(--accent); }
+    .btn-primary { background: #15803d; border-color: #22c55e; color: #fff; }
+    .btn-active { background: #0369a1; border-color: #38bdf8; color: #fff; }
+    .btn-locate { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .btn-danger { border-color: #7f1d1d; color: #fca5a5; }
+    main {
+      flex: 1; display: grid; grid-template-columns: 1.35fr 1fr;
+      gap: 10px; padding: 10px; min-height: 0;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; display: flex; flex-direction: column;
+      min-height: 0; overflow: hidden;
+    }
+    .card-head {
+      padding: 7px 12px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); flex-wrap: wrap;
+    }
+    .gmap-bar {
+      padding: 6px 12px; border-bottom: 1px solid var(--border);
+      background: #0f1620; display: flex; align-items: center;
+      gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+    }
+    .gmap-bar label { display: inline-flex; align-items: center; gap: 5px; }
+    .map-wrap { position: relative; flex: 1; background: #080c12; min-height: 0; }
+    canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    .map-hint {
+      position: absolute; left: 10px; bottom: 8px;
+      background: rgba(11, 16, 23, 0.86); border: 1px solid var(--border);
+      padding: 5px 9px; border-radius: 6px; font-size: 11px; color: var(--muted);
+      pointer-events: none;
+    }
+    .video-stage {
+      flex: 1; min-height: 240px; background: #000;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .video-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .controls-pad {
+      padding: 10px 14px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .scrub-row { display: flex; align-items: center; gap: 8px; }
+    .scrub-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .action-row { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 8px; }
+    .result-box {
+      display: grid; grid-template-columns: 1fr 160px; gap: 10px; align-items: center;
+      background: #0d131c; border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px;
+    }
+    .result-meta { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+    .result-thumb {
+      width: 160px; height: 90px; border-radius: 6px;
+      background: #070a0f; border: 1px solid var(--border); object-fit: cover;
+    }
+    .status-line { font-size: 12px; color: var(--green); min-height: 16px; }
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; overflow-y: auto; }
+      body { height: auto; overflow: auto; }
+      .map-wrap { min-height: 360px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">AI_Video_Map // Карта точек + Google Maps + Видео</div>
+    <div class="toolbar">
+      <label style="font-size:12px;color:var(--muted);">Карта ИИ:
+        <select id="mapSelect"></select>
+      </label>
+      <select id="saveSelect" style="min-width:130px;"></select>
+      <input id="saveNameInput" type="text" placeholder="Имя сцены" style="width:115px;" />
+      <button id="saveSceneBtn" type="button">Сохранить сцену</button>
+      <button id="loadSceneBtn" type="button">Загрузить</button>
+      <button id="delSceneBtn" type="button" class="btn-danger">×</button>
+      <button id="exportJsonBtn" type="button">⬇ JSON</button>
+      <button id="importJsonBtn" type="button">⬆ JSON</button>
+      <input id="importJsonFile" type="file" accept=".json,application/json" style="display:none;" />
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <span>Верхний слой: точки карты ИИ | Нижний слой: Google Maps</span>
+        <span id="mapSummary">Загрузка...</span>
+      </div>
+      <div class="gmap-bar">
+        <label>Подложка:
+          <select id="layerSelect">
+            <option value="y" selected>Google Гибрид</option>
+            <option value="s">Google Спутник</option>
+            <option value="m">Google Схема</option>
+            <option value="off">Без подложки</option>
+          </select>
+        </label>
+        <button id="modeGmapBtn" type="button" class="btn-active">Двигать/вращать Google Maps</button>
+        <button id="modeTrackBtn" type="button">Двигать точки ИИ</button>
+        <button id="modeBothBtn" type="button">Сцепить слои</button>
+        <button id="saveAlignBtn" type="button" class="btn-primary">Сохранить привязку</button>
+      </div>
+      <div class="gmap-bar">
+        <label>Коорд (lat, lon):
+          <input id="coordInput" type="text" placeholder="47.2357, 39.7015" style="width:145px;padding:3px 7px;" />
+        </label>
+        <button id="goCoordBtn" type="button">Перейти</button>
+        <label>Поворот:
+          <input id="rotRange" type="range" min="-180" max="180" step="1" value="0" style="width:90px;" />
+          <span id="rotVal" style="min-width:34px;color:var(--text);">0°</span>
+        </label>
+        <button id="resetRotBtn" type="button">0°</button>
+        <label>Увеличение:
+          <input id="zoomRange" type="range" min="2" max="19" step="0.05" value="13" style="width:100px;" />
+          <span id="zoomVal" style="min-width:38px;color:var(--text);">13.0</span>
+        </label>
+        <button id="resetTrackBtn" type="button">Центр точек</button>
+      </div>
+      <div class="map-wrap">
+        <canvas id="mapCanvas"></canvas>
+        <div class="map-hint" id="mapHint">Точки зафиксированы | Google Maps: ЛКМ — сдвиг | Колесо — зум | ПКМ/Shift+ЛКМ — вращение</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span>Видео с дрона (стоп-кадр → точка на карте слева)</span>
+        <span id="videoTitleLbl" style="color:var(--accent);">Не открыто</span>
+      </div>
+      <div class="gmap-bar">
+        <button id="openLocalVideoBtn" type="button">📂 Открыть видеофайл</button>
+      </div>
+      <div class="video-stage">
+        <img id="playerImg" alt="Окно видеопотока" />
+      </div>
+      <div class="controls-pad">
+        <div class="scrub-row">
+          <span id="playerTimeLbl" style="font-size:12px;min-width:52px;">0.0с</span>
+          <input id="playerRange" type="range" min="0" max="100" step="0.5" value="0" />
+          <span id="playerDurLbl" style="font-size:12px;min-width:52px;">0.0с</span>
+        </div>
+        <div class="action-row">
+          <button id="playBtn" type="button" class="btn-primary">▶ Старт</button>
+          <button id="stopBtn" type="button">⏹ Стоп</button>
+          <button id="locateBtn" type="button" class="btn-locate">📍 Определить позицию</button>
+        </div>
+        <div class="result-meta" aria-live="polite">
+          <span id="resStatus">Откройте видео и остановите его в нужном месте.</span>
+        </div>
+        <div class="status-line" id="statusLine"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/planner_ui.js"></script>
+</body>
+</html>

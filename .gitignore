@@ -1,0 +1,23 @@
+# Локальные данные, результаты экспериментов и сторонний комплект
+/AGENTS.md
+/WORK_STARLINK/
+/maps/
+/saves/
+/logs/
+/tmp/
+/.venv/
+__pycache__/
+*.py[cod]
+*.onnx
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.npz
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx

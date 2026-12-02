@@ -1,0 +1,61 @@
+# Конфигурация системы AI_Video_Map
+# Все пути указаны относительно корня проекта /home/work/AI_Video_Map
+
+models:
+  # Пути к ONNX-моделям максимального разрешения (1024x1024) и быстрой модели (256x256)
+  superpoint_1024: "/home/work/AI_Video_Map/WORK_STARLINK/models/superpoint_1024.onnx"
+  lightglue_1024: "/home/work/AI_Video_Map/WORK_STARLINK/models/lightglue_1024.onnx"
+  superpoint_256: "/home/work/AI_Video_Map/WORK_STARLINK/models/superpoint_256.onnx"
+  model_input_size: 1024
+  top_k_keypoints: 1024
+
+roi:
+  # Доли кадра, которые исключаются из карты местности (небо сверху и пропеллеры по бокам)
+  top_crop: 0.32
+  bottom_crop: 0.02
+  left_crop: 0.16
+  right_crop: 0.16
+
+magsac:
+  # Параметры фильтрации выбросов (как в OptiNav)
+  reproj_threshold: 5.0
+  confidence: 0.99
+  max_iters: 1000
+
+mapper:
+  # Частота выборки кандидатов из исходного видео (кадров в секунду)
+  sample_fps: 2.0
+  # Минимальная резкость кадра (дисперсия Лапласиана)
+  min_blur_score: 12.0
+  # Минимальное количество ориентиров на местности после фильтрации ROI
+  min_kpts_after_roi: 120
+  # Минимальное число инлайеров MAGSAC, чтобы считать узлы связанными
+  min_inliers_to_link: 40
+  # Целевой порог перекрытия: если инлайеров стало меньше — пора ставить новый узел
+  target_inliers_new_node: 260
+  # Максимальный интервал между ключевыми узлами (в секундах)
+  max_keyframe_gap_sec: 2.5
+  # Квантование дескрипторов в int8 для компактного хранения
+  quantize_desc: true
+  # Размер превью-картинки узла для визуализации
+  thumb_width: 320
+  thumb_height: 180
+
+navigator:
+  # Частота проверки кадров на стенде (кадров в секунду)
+  sample_fps: 1.0
+  # Минимальная резкость кадра для локализации
+  min_blur_score: 10.0
+  # Минимальное число инлайеров MAGSAC для подтверждения привязки к узлу
+  min_inliers_localize: 35
+  # Порог "отличного совпадения", при котором можно сразу остановиться на узле
+  strong_inliers: 140
+  # Локальное окно поиска вокруг текущего узла (назад и вперёд по графу)
+  window_back: 2
+  window_ahead: 4
+  # Сколько кадров подряд допустимо без привязки, прежде чем запускать глобальный поиск
+  lost_patience: 3
+  # Число лучших кандидатов из быстрого поиска, проверяемых через LightGlue при релокализации
+  reloc_top_k: 4
+  # Порог косинусного сходства для быстрого взаимного отбора (mutual nearest neighbors)
+  coarse_cos_thresh: 0.72

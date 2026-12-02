@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Единый скрипт управления проектом AI_Video_Map
+# Транслирует цветной вывод на экран и записывает лог в /home/work/AI_Video_Map/logs/latest.log
+
+set -o pipefail
+
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="${PROJECT_DIR}/logs"
+LOG_FILE="${LOG_DIR}/latest.log"
+MAP_DEFAULT="${PROJECT_DIR}/maps/avatar06_full"
+
+mkdir -p "${LOG_DIR}"
+
+# Цвета для терминала
+CYAN="\033[1;36m"
+GREEN="\033[1;32m"
+YELLOW="\033[1;33m"
+RED="\033[1;31m"
+RESET="\033[0m"
+
+# Автопоиск Python-окружения с нужными библиотеками (учитывает разный PATH в ~/.bashrc)
+find_python() {
+    local candidates=(
+        "${PROJECT_DIR}/.venv/bin/python3"
+        "${HOME}/venv-ardupilot/bin/python3"
+        "${HOME}/venv/bin/python3"
+        "$(command -v python3 2>/dev/null || true)"
+        "/usr/bin/python3"
+    )
+    for py in "${candidates[@]}"; do
+        if [[ -n "${py}" && -x "${py}" ]]; then
+            if "${py}" -c "import cv2, numpy, onnxruntime, yaml" >/dev/null 2>&1; then
+                echo "${py}"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+PYTHON_BIN="$(find_python || true)"
+
+# Запускает команду, показывая цветной вывод в терминал и дублируя в logs/latest.log
+run_logged() {
+    : > "${LOG_FILE}"
+    echo -e "${CYAN}[$(date '+%Y-%m-%d %H:%M:%S')] Старт действия: $*${RESET}" | tee -a "${LOG_FILE}"
+    "$@" 2>&1 | tee -a "${LOG_FILE}"
+    local rc=${PIPESTATUS[0]}
+    if [[ ${rc} -eq 0 ]]; then
+        echo -e "${GREEN}[ГОТОВО] Команда завершилась успешно (код 0). Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
+    else
+        echo -e "${RED}[ОШИБКА] Команда завершилась с кодом ${rc}. Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
+    fi
+    return "${rc}"
+}
+
+show_help() {
+    echo -e "${CYAN}========================================================${RESET}"
+    echo -e "${GREEN}  AI_Video_Map — Единый пульт управления (./run)${RESET}"
+    echo -e "${CYAN}========================================================${RESET}"
+    echo -e "${YELLOW}Доступные действия:${RESET}"
+    echo "  ./run sim [1|2|3]   — Живой симулятор навигации (окно + http://127.0.0.1:8095/)"
+    echo "                        1: AvatarG0007.mp4 с 164с (перехваты маршрута)"
+    echo "                        2: AvatarG0007.mp4 с 0с (весь второй вылет)"
+    echo "                        3: AvatarG0006.mp4 с 0с (по собственной карте)"
+    echo "  ./run plan          — Веб-планировщик миссии (http://127.0.0.1:8096/)"
+    echo "  ./run status        — Проверка карт, окружения и последнего лога"
+    echo "  ./run help          — Показать эту справку"
+    echo -e "${CYAN}Лог каждого запуска пишется в:${RESET} ${LOG_FILE}"
+}
+
+action_status() {
+    echo -e "${GREEN}=== Состояние проекта AI_Video_Map ===${RESET}"
+    echo -e "${YELLOW}Готовые карты в maps/:${RESET}"
+    ls -lh "${PROJECT_DIR}/maps"
+    echo -e "${YELLOW}Выбранный Python:${RESET} ${PYTHON_BIN:-НЕ НАЙДЕН}"
+    if [[ -z "${PYTHON_BIN}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден python3 с модулями cv2, numpy, onnxruntime, yaml${RESET}"
+        return 1
+    fi
+    "${PYTHON_BIN}" -c 'import cv2, numpy, onnxruntime, yaml; print("Python OK | cv2", cv2.__version__, "| ort", onnxruntime.__version__)'
+}
+
+action_sim() {
+    local mode="${1:-}"
+    if [[ ! -d "${MAP_DEFAULT}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найдена карта: ${MAP_DEFAULT}${RESET}"
+        return 1
+    fi
+
+    if [[ -z "${mode}" ]]; then
+        echo -e "${YELLOW}Выберите сценарий моделирования:${RESET}"
+        echo "  1) Второй вылет (AvatarG0007.mp4, старт с 164с — перехваты маршрута)"
+        echo "  2) Второй вылет (AvatarG0007.mp4, с начала 0с)"
+        echo "  3) Первый вылет (AvatarG0006.mp4, пролёт по собственной карте с 0с)"
+        read -rp "Ваш выбор [1/2/3, Enter = 1]: " mode
+        mode="${mode:-1}"
+    fi
+
+    local video_path=""
+    local start_sec=""
+    case "${mode}" in
+        1)
+            video_path="/home/work/video/AvatarG0007.mp4"
+            start_sec="164"
+            ;;
+        2)
+            video_path="/home/work/video/AvatarG0007.mp4"
+            start_sec="0"
+            ;;
+        3)
+            video_path="/home/work/video/AvatarG0006.mp4"
+            start_sec="0"
+            ;;
+        *)
+            echo -e "${RED}[ОШИБКА] Неизвестный режим симулятора: ${mode}${RESET}"
+            return 1
+            ;;
+    esac
+
+    if [[ -z "${PYTHON_BIN}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден python3 с модулями cv2, numpy, onnxruntime, yaml!${RESET}"
+        return 1
+    fi
+
+    echo -e "${GREEN}[Симулятор] Python:${RESET} ${PYTHON_BIN}"
+    echo -e "${GREEN}[Симулятор] Карта:${RESET} ${MAP_DEFAULT}"
+    echo -e "${GREEN}[Симулятор] Видео:${RESET} ${video_path} (старт с ${start_sec}с)"
+    echo -e "${CYAN}[Веб-стрим] http://127.0.0.1:8095/${RESET}"
+    echo -e "${YELLOW}[Клавиши]   SPACE — пауза | Q / ESC — выход${RESET}"
+
+    cd "${PROJECT_DIR}" || return 1
+    run_logged "${PYTHON_BIN}" -u "${PROJECT_DIR}/sim_live.py" \
+        --map "${MAP_DEFAULT}" \
+        --video "${video_path}" \
+        --start-sec "${start_sec}" \
+        --port 8095
+}
+
+action_plan() {
+    local port="${1:-8096}"
+    if [[ -z "${PYTHON_BIN}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден python3!${RESET}"
+        return 1
+    fi
+    echo -e "${GREEN}[Планировщик] Старт веб-интерфейса...${RESET}"
+    echo -e "${CYAN}[Браузер]     Откройте: http://127.0.0.1:${port}/${RESET}"
+    echo -e "${YELLOW}[Выход]       Нажмите Ctrl+C в этом окне для остановки.${RESET}"
+    cd "${PROJECT_DIR}" || return 1
+    run_logged "${PYTHON_BIN}" -u "${PROJECT_DIR}/planner.py" --port "${port}"
+}
+
+ACTION="${1:-help}"
+shift || true
+
+case "${ACTION}" in
+    sim)
+        action_sim "${1:-}"
+        ;;
+    plan)
+        action_plan "${1:-8096}"
+        ;;
+    status)
+        run_logged action_status
+        ;;
+    help|-h|--help)
+        run_logged show_help
+        ;;
+    *)
+        echo -e "${RED}[ОШИБКА] Неизвестное действие: ${ACTION}${RESET}"
+        show_help
+        exit 1
+        ;;
+esac
