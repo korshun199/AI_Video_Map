@@ -193,7 +193,11 @@ async function loadMap(name, skipAutosave = false) {
   let view = data.alignment;
   if (!skipAutosave) { try { view = JSON.parse(localStorage.getItem(`aimap_view_${name}`)) || view; } catch (_) {} }
   if (view) applyView(view); else applyView({layer:'y'});
-  $('mapSummary').textContent = `${state.nodes.length} точек | ${data.manifest.source_video}`;
+  // Общая карта содержит список видео, у старых карт сохранено имя одного файла.
+  const sourceLabel = data.manifest.sources?.length > 1
+    ? `видео: ${data.manifest.sources.length}`
+    : data.manifest.source_video;
+  $('mapSummary').textContent = `${state.nodes.length} точек | ${sourceLabel}`;
   setMode('gmap'); drawMap();
 }
 async function savesList() {

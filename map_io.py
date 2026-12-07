@@ -65,7 +65,8 @@ def save_map(
     # Сохраняем превью-картинки узлов
     for node_id, thumb in thumbs_by_id.items():
         thumb_path = os.path.join(thumbs_dir, f"node_{node_id:04d}.jpg")
-        cv2.imwrite(thumb_path, thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        if not cv2.imwrite(thumb_path, thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 85]):
+            raise OSError(f"Не удалось сохранить превью узла: {thumb_path}")
 
 
 def load_map(map_dir: str) -> Tuple[Dict, Dict, Dict[int, Dict[str, np.ndarray]]]:

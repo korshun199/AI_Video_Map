@@ -7,6 +7,7 @@
 
 from typing import Dict, Tuple, Optional
 import os
+from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
@@ -15,15 +16,17 @@ import onnxruntime as ort
 class VisionEngine:
     """Движок извлечения и сопоставления визуальных ориентиров местности."""
 
-    def __init__(self, cfg: Dict):
+    def __init__(self, cfg: Dict, cpu_threads: Optional[int] = None):
         """Инициализирует ONNX-сессии SuperPoint и LightGlue и параметры ROI."""
         self.cfg = cfg
         models_cfg = cfg["models"]
         self.input_size = int(models_cfg.get("model_input_size", 1024))
         self.top_k = int(models_cfg.get("top_k_keypoints", 1024))
 
-        sp_path = models_cfg["superpoint_1024"]
-        lg_path = models_cfg["lightglue_1024"]
+        # Относительные пути берём от проекта независимо от каталога запуска.
+        project_dir = Path(__file__).resolve().parent
+        sp_path = str(project_dir / models_cfg["superpoint_1024"])
+        lg_path = str(project_dir / models_cfg["lightglue_1024"])
         if not os.path.isfile(sp_path):
             raise FileNotFoundError(f"Не найдена модель SuperPoint: {sp_path}")
         if not os.path.isfile(lg_path):
@@ -31,8 +34,12 @@ class VisionEngine:
 
         # На ноутбуке и ARM CPU используем CPUExecutionProvider
         providers = ["CPUExecutionProvider"]
-        self.sp_session = ort.InferenceSession(sp_path, providers=providers)
-        self.lg_session = ort.InferenceSession(lg_path, providers=providers)
+        options = ort.SessionOptions()
+        if cpu_threads is not None:
+            options.intra_op_num_threads = cpu_threads
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.sp_session = ort.InferenceSession(sp_path, sess_options=options, providers=providers)
+        self.lg_session = ort.InferenceSession(lg_path, sess_options=options, providers=providers)
 
         self.roi_cfg = cfg["roi"]
         self.magsac_cfg = cfg["magsac"]

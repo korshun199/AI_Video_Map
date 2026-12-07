@@ -64,6 +64,7 @@ show_help() {
     echo "                        2: AvatarG0007.mp4 с 0с (весь второй вылет)"
     echo "                        3: AvatarG0006.mp4 с 0с (по собственной карте)"
     echo "  ./run plan          — Веб-планировщик миссии (http://127.0.0.1:8096/)"
+    echo "  ./run map --name ИМЯ --video ФАЙЛ [--video ФАЙЛ ...] — Построить карту"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
     echo "  ./run help          — Показать эту справку"
     echo -e "${CYAN}Лог каждого запуска пишется в:${RESET} ${LOG_FILE}"
@@ -159,6 +160,13 @@ case "${ACTION}" in
         ;;
     plan)
         action_plan "${1:-8096}"
+        ;;
+    map)
+        if [[ -z "${PYTHON_BIN}" ]]; then
+            echo -e "${RED}[ОШИБКА] Не найден Python с зависимостями картографа${RESET}"
+            exit 1
+        fi
+        run_logged "${PYTHON_BIN}" -B -u "${PROJECT_DIR}/build_map.py" "$@"
         ;;
     status)
         run_logged action_status

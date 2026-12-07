@@ -1,11 +1,11 @@
 # Конфигурация системы AI_Video_Map
-# Все пути указаны относительно корня проекта /home/work/AI_Video_Map
+# Относительные пути к моделям отсчитываются от корня этой копии проекта.
 
 models:
   # Пути к ONNX-моделям максимального разрешения (1024x1024) и быстрой модели (256x256)
-  superpoint_1024: "/home/work/AI_Video_Map/WORK_STARLINK/models/superpoint_1024.onnx"
-  lightglue_1024: "/home/work/AI_Video_Map/WORK_STARLINK/models/lightglue_1024.onnx"
-  superpoint_256: "/home/work/AI_Video_Map/WORK_STARLINK/models/superpoint_256.onnx"
+  superpoint_1024: "WORK_STARLINK/models/superpoint_1024.onnx"
+  lightglue_1024: "WORK_STARLINK/models/lightglue_1024.onnx"
+  superpoint_256: "WORK_STARLINK/models/superpoint_256.onnx"
   model_input_size: 1024
   top_k_keypoints: 1024
 
