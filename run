@@ -81,7 +81,7 @@ show_help() {
     echo "  ./run map --name ИМЯ --video ФАЙЛ [--video ФАЙЛ ...] — Построить карту"
     echo "  ./run capture [УСТРОЙСТВО] — Показать поток HDMI-оцифровщика (выход: Q)"
     echo "  ./run live [ПАРАМЕТРЫ] — Видеопоток и поиск узла карты (выход: Q)"
-    echo "  ./run start [--video ПУТЬ] — Запустить видео на MiniBook и навигацию"
+    echo "  ./run start [ИМЯ_ФАЙЛА] — Видео на MiniBook и навигация"
     echo "  ./run fan-test      — Краткая проверка вентилятора Orange Pi 5 через sudo"
     echo "  ./run opi-init      — Создать каталог проекта на Orange Pi 5 через sudo"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"

@@ -46,15 +46,18 @@ def main():
 
     signal.signal(signal.SIGTERM, stop_on_term)
     parser = argparse.ArgumentParser(description='Единый запуск видеостенда')
-    parser.add_argument('--video', default='/home/work/video/AvatarG0007.mp4',
-                        help='Путь к видео на MiniBook')
+    parser.add_argument('filename', nargs='?', default='AvatarG0007.mp4',
+                        help='Имя видео в /home/work/video на MiniBook')
     parser.add_argument('--seconds', type=float, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.filename in ('', '.', '..') or os.path.basename(args.filename) != args.filename:
+        parser.error('укажите только имя файла из /home/work/video на MiniBook')
+    video_path = f'/home/work/video/{args.filename}'
     if not os.environ.get('DISPLAY'):
         raise RuntimeError('Для запуска необходимо открыть графический сеанс на ноутбуке')
     target = mini_target()
     ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', target]
-    video = shlex.quote(args.video)
+    video = shlex.quote(video_path)
     check = f'test -r {video} && command -v ffplay >/dev/null && test -r /run/user/$(id -u)/gdm/Xauthority'
     preflight = subprocess.run(ssh + [check], timeout=12, check=False)
     if preflight.returncode != 0:
@@ -65,7 +68,7 @@ def main():
               f'-window_title AI_Video_Map_Source {video}')
     source = viewer = None
     try:
-        print(f'[Старт] Запускаю видео на MiniBook: {args.video}', flush=True)
+        print(f'[Старт] Запускаю видео на MiniBook: {video_path}', flush=True)
         source = subprocess.Popen(ssh[:-1] + ['-tt', target, remote], stdin=subprocess.DEVNULL,
                                   start_new_session=True)
         time.sleep(2)

@@ -4,3 +4,5 @@ onnxruntime==1.32.0
 pymavlink==2.4.50
 pyserial==3.5
 PyYAML==6.0.4
+# Для русских надписей рабочего экрана; на Orange Pi ещё не проверен.
+Pillow==12.2.0

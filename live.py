@@ -2,6 +2,7 @@
 """Стендовый показ видеовхода и последнего совпадения с визуальной картой."""
 
 import argparse
+from collections import deque
 import glob
 import os
 from pathlib import Path
@@ -14,12 +15,36 @@ import time
 import cv2
 import numpy as np
 import yaml
+from PIL import Image, ImageDraw, ImageFont
 
 from navigate import VisualNavigator
 
 
 ROOT = Path(__file__).resolve().parent
 TITLE = "AI Video Map - live"
+WIDTH, HEIGHT = 1920, 1080
+VIDEO_WIDTH = WIDTH * 3 // 4
+MAP_HEIGHT = 610
+
+
+class EventLog:
+    """Хранить последние сообщения для экрана и одновременно писать их в терминал."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.lines = deque(maxlen=80)
+
+    def write(self, message):
+        """Добавить сообщение с местным временем; сообщения вызываются из разных потоков."""
+        line = f"{time.strftime('%H:%M:%S')} {message}"
+        with self.lock:
+            self.lines.append(line)
+        print(line, flush=True)
+
+    def snapshot(self):
+        """Вернуть независимую копию последних сообщений."""
+        with self.lock:
+            return list(self.lines)
 
 
 def device_path(value):
@@ -46,17 +71,20 @@ def display_origin():
     return None
 
 
-def capture_worker(path, shared, lock, stop):
+def capture_worker(path, shared, lock, stop, events):
     """Получать свежие кадры отдельно, чтобы окно замечало остановку захвата."""
     cap = cv2.VideoCapture(path, cv2.CAP_V4L2)
     if not cap.isOpened():
         with lock:
             shared['error'] = 'VIDEO DEVICE ERROR'
+        events.write('Ошибка: не удалось открыть видеовход')
         return
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     cap.set(cv2.CAP_PROP_FPS, 30)
+    events.write('Видеовход открыт, ожидаю кадры')
+    first_frame = True
     try:
         while not stop.is_set():
             ok, frame = cap.read()
@@ -64,7 +92,11 @@ def capture_worker(path, shared, lock, stop):
                 with lock:
                     shared['error'] = 'VIDEO READ ERROR'
                     shared['frame'] = None
+                events.write('Ошибка чтения видеовхода')
                 return
+            if first_frame:
+                events.write('Кадры с оцифровщика поступают')
+                first_frame = False
             with lock:
                 shared['frame'] = frame
                 shared['frame_time'] = time.monotonic()
@@ -73,7 +105,7 @@ def capture_worker(path, shared, lock, stop):
         cap.release()
 
 
-def locate_worker(nav, shared, lock, stop):
+def locate_worker(nav, shared, lock, stop, events):
     """Анализировать последний доступный кадр без очереди устаревших кадров."""
     previous = -1
     while not stop.is_set():
@@ -89,11 +121,16 @@ def locate_worker(nav, shared, lock, stop):
         try:
             result = nav.localize_frame(frame)
             status = str(result.get('status', 'UNKNOWN'))
-            print(f"[Навигация] {status} узел={result.get('node_id')} "
-                  f"совпадений={result.get('inliers', 0)} время={result.get('latency_ms', 0)} мс", flush=True)
+            if status.startswith('LOCKED'):
+                message = f"Узел {result.get('node_id')}: совпадений {result.get('inliers', 0)}"
+            elif status == 'BLUR':
+                message = 'Кадр недостаточно резкий, поиск ожидает'
+            else:
+                message = f"Совпадение не найдено: {result.get('inliers', 0)} точек"
+            events.write(f"{message}; {result.get('latency_ms', 0)} мс")
         except Exception as error:
             result = {'status': 'AI ERROR', 'node_id': None, 'inliers': 0}
-            print(f"[Навигация] Ошибка: {error}", file=sys.stderr, flush=True)
+            events.write(f'Ошибка распознавания: {error}')
         with lock:
             shared['result'] = result
             shared['result_frame_time'] = frame_time
@@ -107,11 +144,54 @@ def draw_map(panel, nodes, selected):
     minimum = points.min(axis=0)
     span = max(float(np.ptp(points[:, 0])), float(np.ptp(points[:, 1])), 1.0)
     height, width = panel.shape[:2]
-    scale = min((width - 30) / span, (height - 65) / span)
+    scale = min((width - 50) / span, (height - 110) / span)
     for node, point in zip(nodes, points):
         x, y = ((point - minimum) * scale).astype(int)
         color = (0, 255, 0) if node['id'] == selected else (120, 120, 120)
-        cv2.circle(panel, (int(x) + 15, int(y) + 45), 6 if node['id'] == selected else 2, color, -1)
+        cv2.circle(panel, (int(x) + 25, int(y) + 70), 8 if node['id'] == selected else 3, color, -1)
+
+
+def draw_sidebar(nodes, selected, status, age, lines, fonts):
+    """Нарисовать карту и последние строки консоли с русскими подписями."""
+    panel = np.full((HEIGHT, WIDTH - VIDEO_WIDTH, 3), (23, 20, 17), dtype=np.uint8)
+    draw_map(panel[:MAP_HEIGHT], nodes, selected)
+    cv2.line(panel, (0, MAP_HEIGHT), (panel.shape[1], MAP_HEIGHT), (85, 78, 70), 2)
+    image = Image.fromarray(cv2.cvtColor(panel, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(image)
+    regular, bold = fonts
+    draw.text((20, 14), 'КАРТА', font=bold, fill=(230, 235, 240))
+    if selected is not None:
+        state = f'Узел {selected}  |  возраст {age:.1f} с'
+        color = (100, 235, 150)
+    else:
+        state = status
+        color = (255, 190, 90)
+    draw.text((20, MAP_HEIGHT - 41), state, font=regular, fill=color)
+    draw.text((20, MAP_HEIGHT + 16), 'СОБЫТИЯ СИСТЕМЫ', font=bold, fill=(230, 235, 240))
+    wrapped = []
+    for line in lines:
+        # Учитываем реальную ширину символов, чтобы строки не обрезались справа.
+        current = ''
+        for word in line.split():
+            trial = f'{current} {word}'.strip()
+            if current and draw.textlength(trial, font=regular) > panel.shape[1] - 40:
+                wrapped.append(current)
+                current = word
+            else:
+                current = trial
+            while current and draw.textlength(current, font=regular) > panel.shape[1] - 40:
+                split = len(current) - 1
+                while split > 1 and draw.textlength(current[:split], font=regular) > panel.shape[1] - 40:
+                    split -= 1
+                wrapped.append(current[:split])
+                current = current[split:]
+        wrapped.append(current)
+    line_height = 25
+    top = MAP_HEIGHT + 54
+    max_lines = max(0, (HEIGHT - top - 12) // line_height)
+    for index, line in enumerate(wrapped[-max_lines:]):
+        draw.text((20, top + index * line_height), line, font=regular, fill=(190, 205, 215))
+    return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
 
 def main():
@@ -125,22 +205,31 @@ def main():
     if not os.environ.get('DISPLAY'):
         raise RuntimeError('Для окна требуется графический сеанс X11')
     path = device_path(args.device)
+    events = EventLog()
+    events.write('Загрузка карты и моделей')
     with open(args.config, encoding='utf-8') as config:
         nav = VisualNavigator(args.map, yaml.safe_load(config))
+    fonts = (ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 20),
+             ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 23))
+    events.write(f'Карта загружена: узлов {len(nav.nodes)}')
     lock, stop = threading.Lock(), threading.Event()
     shared = {'frame': None, 'frame_id': 0, 'frame_time': 0.0, 'error': None,
               'result': None, 'result_frame_time': 0.0}
-    capture = threading.Thread(target=capture_worker, args=(path, shared, lock, stop), daemon=True)
-    locator = threading.Thread(target=locate_worker, args=(nav, shared, lock, stop), daemon=True)
+    capture = threading.Thread(target=capture_worker, args=(path, shared, lock, stop, events), daemon=True)
+    locator = threading.Thread(target=locate_worker, args=(nav, shared, lock, stop, events), daemon=True)
     capture.start()
     locator.start()
-    cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL)
+    cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)
     cv2.resizeWindow(TITLE, 1280, 720)
     origin = display_origin()
     if origin:
         cv2.moveWindow(TITLE, origin[0] + 30, origin[1] + 30)
+    cv2.waitKey(1)
+    cv2.setWindowProperty(TITLE, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
     started = time.monotonic()
-    print('[Стенд] Захват запущен. Q или Esc — выход.', flush=True)
+    events.write('Стенд запущен. Выход: Q, Esc или Ctrl+C')
+    sidebar, sidebar_time, previous_state = None, 0.0, None
+    seen_video = False
     try:
         while not stop.is_set():
             now = time.monotonic()
@@ -150,30 +239,35 @@ def main():
                 frame_time, error = shared['frame_time'], shared['error']
                 result, result_time = shared['result'], shared['result_frame_time']
             video_ok = frame is not None and now - frame_time < 2.0 and error is None
-            image = np.zeros((720, 960, 3), dtype=np.uint8)
+            image = np.zeros((HEIGHT, VIDEO_WIDTH, 3), dtype=np.uint8)
             if video_ok:
-                # Камера на стенде выдаёт 16:9; не растягиваем изображение по высоте.
+                # Вписываем изображение в три четверти экрана без искажения пропорций.
                 h, w = frame.shape[:2]
-                scale = min(960 / w, 640 / h)
+                scale = min(VIDEO_WIDTH / w, HEIGHT / h)
                 scaled = cv2.resize(frame, (max(1, int(w * scale)), max(1, int(h * scale))))
-                y, x = 75 + (645 - scaled.shape[0]) // 2, (960 - scaled.shape[1]) // 2
+                y, x = (HEIGHT - scaled.shape[0]) // 2, (VIDEO_WIDTH - scaled.shape[1]) // 2
                 image[y:y + scaled.shape[0], x:x + scaled.shape[1]] = scaled
-            panel = np.full((720, 320, 3), 24, dtype=np.uint8)
-            age = now - result_time if result else float('inf')
+            age = max(0.0, now - result_time) if result else float('inf')
             status = str(result.get('status', 'WAIT')) if result else 'WAIT'
             fresh = video_ok and status.startswith('LOCKED') and age <= 8.0
             selected = result.get('node_id') if fresh else None
-            draw_map(panel, nav.nodes, selected)
-            color = (0, 230, 0) if fresh else (0, 150, 255)
-            label = ('VIDEO LOST' if not video_ok else 'WAIT' if result is None
-                     else status if age <= 8.0 else 'RESULT STALE')
-            cv2.rectangle(image, (0, 0), (960, 75), (0, 0, 0), -1)
-            cv2.putText(image, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
-            details = f"NODE {selected} | AGE {age:.1f}s" if fresh else 'NO FRESH MAP NODE'
-            cv2.putText(image, details, (12, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
-            cv2.putText(panel, 'MAP NODES', (15, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-            cv2.imshow(TITLE, np.hstack((image, panel)))
-            key = cv2.waitKey(1) & 0xFF
+            label = ('Нет видеокадров' if not video_ok else 'Идёт поиск' if result is None
+                     else 'Результат устарел' if age > 8.0 else 'Совпадение не найдено')
+            state = (video_ok, fresh, status, selected, age > 8.0)
+            if not video_ok and previous_state is not None and previous_state[0]:
+                events.write('Видеокадры перестали поступать')
+            if video_ok and seen_video and previous_state is not None and not previous_state[0]:
+                events.write('Поток кадров восстановлен')
+            if video_ok:
+                seen_video = True
+            if previous_state is not None and previous_state[1] and not fresh and video_ok:
+                events.write('Точка скрыта: результат устарел или потерян')
+            if sidebar is None or now - sidebar_time >= 0.5 or state != previous_state:
+                sidebar = draw_sidebar(nav.nodes, selected, label, age, events.snapshot(), fonts)
+                sidebar_time = now
+            previous_state = state
+            cv2.imshow(TITLE, np.hstack((image, sidebar)))
+            key = cv2.waitKey(15) & 0xFF
             if key in (27, ord('q'), ord('Q')) or (args.seconds > 0 and now - started >= args.seconds):
                 break
             if error:
