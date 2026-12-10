@@ -54,6 +54,20 @@ run_logged() {
     return "${rc}"
 }
 
+# Сохраняет журнал при Ctrl+C, пока дочерние процессы завершает start.py.
+run_logged_start() {
+    : > "${LOG_FILE}"
+    echo -e "${CYAN}[$(date '+%Y-%m-%d %H:%M:%S')] Старт действия: $*${RESET}" | tee -a "${LOG_FILE}"
+    "$@" 2>&1 | (trap '' INT; exec tee -a "${LOG_FILE}")
+    local rc=${PIPESTATUS[0]}
+    if [[ ${rc} -eq 0 || ${rc} -eq 130 ]]; then
+        echo -e "${GREEN}[ГОТОВО] Стенд остановлен. Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
+        return 0
+    fi
+    echo -e "${RED}[ОШИБКА] Команда завершилась с кодом ${rc}. Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
+    return "${rc}"
+}
+
 show_help() {
     echo -e "${CYAN}========================================================${RESET}"
     echo -e "${GREEN}  AI_Video_Map 2.0 — Единый пульт управления (./run)${RESET}"
@@ -65,6 +79,9 @@ show_help() {
     echo "                        3: AvatarG0006.mp4 с 0с (по собственной карте)"
     echo "  ./run plan          — Веб-планировщик миссии (http://127.0.0.1:8096/)"
     echo "  ./run map --name ИМЯ --video ФАЙЛ [--video ФАЙЛ ...] — Построить карту"
+    echo "  ./run capture [УСТРОЙСТВО] — Показать поток HDMI-оцифровщика (выход: Q)"
+    echo "  ./run live [ПАРАМЕТРЫ] — Видеопоток и поиск узла карты (выход: Q)"
+    echo "  ./run start [--video ПУТЬ] — Запустить видео на MiniBook и навигацию"
     echo "  ./run fan-test      — Краткая проверка вентилятора Orange Pi 5 через sudo"
     echo "  ./run opi-init      — Создать каталог проекта на Orange Pi 5 через sudo"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
@@ -153,6 +170,39 @@ action_plan() {
     run_logged "${PYTHON_BIN}" -u "${PROJECT_DIR}/planner.py" --port "${port}"
 }
 
+# Показывает живой поток оцифровщика; устройство можно указать явно.
+action_capture() {
+    local device="${1:-}" candidate
+    local -a candidates=()
+    if ! command -v ffplay >/dev/null 2>&1; then
+        echo -e "${RED}[ОШИБКА] Не найден ffplay из комплекта FFmpeg${RESET}" >&2
+        return 1
+    fi
+    if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
+        echo -e "${RED}[ОШИБКА] Нет графического сеанса для окна видео${RESET}" >&2
+        return 1
+    fi
+    if [[ -z "${device}" ]]; then
+        for candidate in /dev/v4l/by-id/usb-UltraSemi_USB3_Video_*-video-index0; do
+            [[ -e "${candidate}" ]] && candidates+=("${candidate}")
+        done
+        if [[ ${#candidates[@]} -ne 1 ]]; then
+            echo -e "${RED}[ОШИБКА] Ожидался один оцифровщик UltraSemi; найдено: ${#candidates[@]}. Укажите устройство явно.${RESET}" >&2
+            return 1
+        fi
+        device="${candidates[0]}"
+    fi
+    if [[ ! -c "${device}" || ! -r "${device}" ]]; then
+        echo -e "${RED}[ОШИБКА] Видеоустройство недоступно: ${device}${RESET}" >&2
+        return 1
+    fi
+    echo -e "${GREEN}[Захват] Оцифровщик найден; 1280×720, MJPEG, запрос 30 кадров/с.${RESET}"
+    echo -e "${YELLOW}[Выход] Нажмите Q или Esc в окне видео.${RESET}"
+    ffplay -hide_banner -loglevel warning -an -f v4l2 -input_format mjpeg \
+        -video_size 1280x720 -framerate 30 -window_title 'AI Video Map - video' \
+        -i "${device}"
+}
+
 # Находит SSH-адрес Orange Pi по проверенному алиасу из ~/.bashrc.
 orange_ssh_target() {
     local alias_text target
@@ -208,6 +258,25 @@ case "${ACTION}" in
         ;;
     plan)
         action_plan "${1:-8096}"
+        ;;
+    capture)
+        run_logged action_capture "$@"
+        ;;
+    live)
+        if [[ -z "${PYTHON_BIN}" ]]; then
+            echo -e "${RED}[ОШИБКА] Не найден Python с зависимостями навигации${RESET}"
+            exit 1
+        fi
+        cd "${PROJECT_DIR}" || exit 1
+        run_logged "${PYTHON_BIN}" -u "${PROJECT_DIR}/live.py" "$@"
+        ;;
+    start)
+        if [[ -z "${PYTHON_BIN}" ]]; then
+            echo -e "${RED}[ОШИБКА] Не найден Python с зависимостями навигации${RESET}"
+            exit 1
+        fi
+        cd "${PROJECT_DIR}" || exit 1
+        run_logged_start "${PYTHON_BIN}" -u "${PROJECT_DIR}/start.py" "$@"
         ;;
     map)
         if [[ -z "${PYTHON_BIN}" ]]; then
