@@ -56,7 +56,7 @@ run_logged() {
 
 show_help() {
     echo -e "${CYAN}========================================================${RESET}"
-    echo -e "${GREEN}  AI_Video_Map — Единый пульт управления (./run)${RESET}"
+    echo -e "${GREEN}  AI_Video_Map 2.0 — Единый пульт управления (./run)${RESET}"
     echo -e "${CYAN}========================================================${RESET}"
     echo -e "${YELLOW}Доступные действия:${RESET}"
     echo "  ./run sim [1|2|3]   — Живой симулятор навигации (окно + http://127.0.0.1:8095/)"
@@ -65,13 +65,15 @@ show_help() {
     echo "                        3: AvatarG0006.mp4 с 0с (по собственной карте)"
     echo "  ./run plan          — Веб-планировщик миссии (http://127.0.0.1:8096/)"
     echo "  ./run map --name ИМЯ --video ФАЙЛ [--video ФАЙЛ ...] — Построить карту"
+    echo "  ./run fan-test      — Краткая проверка вентилятора Orange Pi 5 через sudo"
+    echo "  ./run opi-init      — Создать каталог проекта на Orange Pi 5 через sudo"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
     echo "  ./run help          — Показать эту справку"
     echo -e "${CYAN}Лог каждого запуска пишется в:${RESET} ${LOG_FILE}"
 }
 
 action_status() {
-    echo -e "${GREEN}=== Состояние проекта AI_Video_Map ===${RESET}"
+    echo -e "${GREEN}=== Состояние проекта AI_Video_Map 2.0 ===${RESET}"
     echo -e "${YELLOW}Готовые карты в maps/:${RESET}"
     ls -lh "${PROJECT_DIR}/maps"
     echo -e "${YELLOW}Выбранный Python:${RESET} ${PYTHON_BIN:-НЕ НАЙДЕН}"
@@ -151,6 +153,52 @@ action_plan() {
     run_logged "${PYTHON_BIN}" -u "${PROJECT_DIR}/planner.py" --port "${port}"
 }
 
+# Находит SSH-адрес Orange Pi по проверенному алиасу из ~/.bashrc.
+orange_ssh_target() {
+    local alias_text target
+    alias_text="$(bash -ic 'alias ssh_orange_pi5' 2>/dev/null)" || return 1
+    target="${alias_text#*ssh }"
+    target="${target%\'}"
+    if [[ ! "${target}" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
+        echo -e "${RED}[ОШИБКА] Не удалось безопасно разобрать ssh_orange_pi5${RESET}" >&2
+        return 1
+    fi
+    printf '%s\n' "${target}"
+}
+
+# Проверяет модель удалённой платы и запускает временный PWM-тест с восстановлением.
+action_fan_test() {
+    local target model payload remote_command
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "${model}" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
+    payload="$(base64 -w0 "${PROJECT_DIR}/onboard/fan_test.py")" || return 1
+    remote_command="sudo python3 -c 'import base64; exec(base64.b64decode(\"${payload}\"))'"
+    echo -e "${YELLOW}[Вентилятор] 8 секунд полного PWM; исходное значение будет восстановлено.${RESET}"
+    ssh -tt -o ConnectTimeout=8 "${target}" "${remote_command}"
+}
+
+# Создаёт на Orange Pi каталог проекта для изолированного Python-окружения.
+action_opi_init() {
+    local target model
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "${model}" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
+    echo -e "${YELLOW}[Orange Pi] Создаю /home/work/AI_Video_Map1/tmp; sudo выполняет владелец.${RESET}"
+    ssh -tt -o ConnectTimeout=8 "${target}" \
+        'sudo install -d -m 0755 -o oleg -g oleg /home/work/AI_Video_Map1/tmp' || return 1
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        'test -w /home/work/AI_Video_Map1/tmp && stat -c "%U:%G %a %n" /home/work/AI_Video_Map1 /home/work/AI_Video_Map1/tmp'
+}
+
 ACTION="${1:-help}"
 shift || true
 
@@ -167,6 +215,12 @@ case "${ACTION}" in
             exit 1
         fi
         run_logged "${PYTHON_BIN}" -B -u "${PROJECT_DIR}/build_map.py" "$@"
+        ;;
+    fan-test)
+        run_logged action_fan_test
+        ;;
+    opi-init)
+        run_logged action_opi_init
         ;;
     status)
         run_logged action_status

@@ -1,0 +1,20 @@
+# Шаблон: подставить настоящего пользователя и пути на Raspberry Pi.
+# Карта и каталог записи должны существовать, проверяться и быть доступны.
+[Unit]
+Description=AI Video Map automatic video recording
+After=local-fs.target
+RequiresMountsFor=/PATH/TO/MOUNT
+
+[Service]
+Type=simple
+User=PI_USERNAME
+WorkingDirectory=/PATH/TO/PROJECT
+ExecStart=/usr/bin/python3 /PATH/TO/PROJECT/rec.py --auto --config /PATH/TO/PROJECT/rec.ini --mount /PATH/TO/MOUNT --dir /PATH/TO/RECORDINGS
+# Первый SIGTERM получает только rec.py; он просит камеру закрыть файл.
+KillMode=mixed
+TimeoutStopSec=30
+# Не начинать бесконечные попытки, если камера или место недоступны.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

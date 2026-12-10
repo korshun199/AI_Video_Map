@@ -25,7 +25,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>AI_Video_Map — Живой симулятор полёта</title>
+  <title>AI_Video_Map 2.0 — Живой симулятор полёта</title>
   <style>
     body {
       margin: 0;
@@ -66,7 +66,7 @@ HTML_PAGE = """<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <div class="title">AI_Video_Map // Живой симулятор навигации без GPS</div>
+  <div class="title">AI_Video_Map 2.0 // Живой симулятор навигации без GPS</div>
   <div class="frame-box">
     <img src="/stream.mjpg" alt="Live Drone Navigation HUD" />
   </div>
@@ -484,8 +484,8 @@ def run_simulator(args: argparse.Namespace) -> None:
     use_window = (not args.no_window) and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     if use_window:
         try:
-            cv2.namedWindow("AI_Video_Map // Live Simulator", cv2.WINDOW_NORMAL)
-            cv2.resizeWindow("AI_Video_Map // Live Simulator", 1280, 680)
+            cv2.namedWindow("AI_Video_Map 2.0 // Live Simulator", cv2.WINDOW_NORMAL)
+            cv2.resizeWindow("AI_Video_Map 2.0 // Live Simulator", 1280, 680)
         except Exception as exc:
             print(f"[Симулятор] Предупреждение: не удалось открыть окно OpenCV ({exc}), продолжаем веб-стрим.")
             use_window = False
@@ -563,7 +563,7 @@ def run_simulator(args: argparse.Namespace) -> None:
 
             if use_window:
                 try:
-                    cv2.imshow("AI_Video_Map // Live Simulator", hud)
+                    cv2.imshow("AI_Video_Map 2.0 // Live Simulator", hud)
                     key = cv2.waitKey(1) & 0xFF
                     if key in (27, ord("q"), ord("Q")):
                         break

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Веб-планировщик миссии AI_Video_Map.
+Веб-планировщик миссии AI_Video_Map 2.0.
 Позволяет оператору на наземном ПК просмотреть карту местности (схему и кадры узлов),
 выбрать старт, контрольные точки, указать точный ориентир цели на фото
 и сохранить маршрут mission.json для второго дрона.
@@ -1058,7 +1058,7 @@ class PlannerHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     """Точка входа веб-планировщика миссии."""
-    parser = argparse.ArgumentParser(description="Веб-планировщик миссии AI_Video_Map.")
+    parser = argparse.ArgumentParser(description="Веб-планировщик миссии AI_Video_Map 2.0.")
     parser.add_argument("--host", default="127.0.0.1", help="Хост сервера")
     parser.add_argument("--port", type=int, default=8096, help="Порт сервера")
     args = parser.parse_args()

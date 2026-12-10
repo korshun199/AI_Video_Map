@@ -1,0 +1,6 @@
+# Проверенная платформа: Orange Pi 5, Debian 12, Python 3.11, ARM64.
+# OpenCV 4.6.0 и NumPy 1.24.2 берутся из системных пакетов через venv.
+onnxruntime==1.32.0
+pymavlink==2.4.50
+pyserial==3.5
+PyYAML==6.0.4
