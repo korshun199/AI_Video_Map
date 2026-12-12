@@ -87,6 +87,7 @@ show_help() {
     echo "  ./run diag [ИМЯ_ФАЙЛА]  — Панель диагностики, видео на MiniBook и карта"
     echo "  ./run fan-test      — Краткая проверка вентилятора Orange Pi 5 через sudo"
     echo "  ./run esp-led [цвет] — Моргание ESP32: blue/red/yellow/green; test — все цвета"
+    echo "  ./run msg <цвет> <секунды> <раз/с> — Длительное сообщение светодиодом ESP32"
     echo "  ./run esp-led-update — Записать версию ESP32 с цветовым индикатором по USB"
     echo "  ./run opi-init      — Создать каталог проекта на Orange Pi 5 через sudo"
     echo "  ./run opi-ufi-info  — Диагностика модема на Orange Pi через sudo"
@@ -567,6 +568,9 @@ case "${ACTION}" in
         ;;
     esp-led|opi-led)
         run_logged python3 -B -u "${PROJECT_DIR}/onboard/esp_led.py" "$@"
+        ;;
+    msg)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/esp_led.py" msg "$@"
         ;;
     opi-init)
         run_logged action_opi_init

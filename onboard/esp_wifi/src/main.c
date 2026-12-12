@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <stdio.h>
@@ -36,6 +37,8 @@
 #define INDICATOR_GREEN GPIO_NUM_27
 #define INDICATOR_BLUE GPIO_NUM_32
 #define INDICATOR_PORT 41414
+#define INDICATOR_MAX_DURATION_SEC 300
+#define INDICATOR_MAX_FREQUENCY_HZ 10
 #define WIFI_READY_BIT BIT0
 
 #define PROVISION_MAGIC "ECFG"
@@ -65,6 +68,20 @@ static void indicator_init(void)
     gpio_set_level(INDICATOR_BLUE, 0);
 }
 
+/* Проверяет четыре светодиода по очереди перед подключением Wi-Fi. */
+static void indicator_startup_sequence(void)
+{
+    const gpio_num_t signals[] = {INDICATOR_RED, INDICATOR_YELLOW,
+                                  INDICATOR_GREEN, INDICATOR_BLUE};
+    const size_t signal_count = sizeof(signals) / sizeof(signals[0]);
+    for (size_t signal = 0; signal < signal_count; ++signal) {
+        gpio_set_level(signals[signal], 1);
+        vTaskDelay(pdMS_TO_TICKS(300));
+        gpio_set_level(signals[signal], 0);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
 /* Возвращает GPIO и цвет для разрешённой команды UDP. */
 static gpio_num_t indicator_gpio(const char *color)
 {
@@ -75,36 +92,121 @@ static gpio_num_t indicator_gpio(const char *color)
     return GPIO_NUM_NC;
 }
 
-/* Мигает выбранным светодиодом только после команды из домашней Wi-Fi сети. */
+/* Разбирает положительное целое число в пределах безопасного диапазона. */
+static bool indicator_parse_uint(const char *text, unsigned minimum, unsigned maximum,
+                                 unsigned *result)
+{
+    char *end = NULL;
+    errno = 0;
+    unsigned long value = strtoul(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || value < minimum || value > maximum) {
+        return false;
+    }
+    *result = (unsigned)value;
+    return true;
+}
+
+/* Разбирает сообщение с цветом, длительностью и частотой мигания. */
+static bool indicator_parse_message(char *command, gpio_num_t *pin, char **color,
+                                    unsigned *duration, unsigned *frequency)
+{
+    char *save = NULL;
+    char *kind = strtok_r(command, " \t\r\n", &save);
+    char *name = strtok_r(NULL, " \t\r\n", &save);
+    char *duration_text = strtok_r(NULL, " \t\r\n", &save);
+    char *frequency_text = strtok_r(NULL, " \t\r\n", &save);
+    char *extra = strtok_r(NULL, " \t\r\n", &save);
+    if (kind == NULL || strcmp(kind, "msg") != 0 || name == NULL ||
+        duration_text == NULL || frequency_text == NULL || extra != NULL) {
+        return false;
+    }
+
+    gpio_num_t selected = indicator_gpio(name);
+    if (selected == GPIO_NUM_NC ||
+        !indicator_parse_uint(duration_text, 1, INDICATOR_MAX_DURATION_SEC, duration) ||
+        !indicator_parse_uint(frequency_text, 1, INDICATOR_MAX_FREQUENCY_HZ, frequency)) {
+        return false;
+    }
+    *pin = selected;
+    *color = name;
+    return true;
+}
+
+/* Мигает с частотой полных циклов в секунду и гарантированно гасит выход. */
+static void indicator_blink(gpio_num_t pin, unsigned duration, unsigned frequency)
+{
+    const TickType_t start_tick = xTaskGetTickCount();
+    const uint32_t toggle_count = duration * frequency * 2U;
+    for (uint32_t toggle = 0; toggle < toggle_count; ++toggle) {
+        gpio_set_level(pin, (toggle & 1U) == 0U);
+        uint32_t elapsed_ticks = ((toggle + 1U) * configTICK_RATE_HZ + frequency) /
+                                 (2U * frequency);
+        TickType_t target_tick = start_tick + elapsed_ticks;
+        int32_t ticks_left = (int32_t)(target_tick - xTaskGetTickCount());
+        if (ticks_left > 0) vTaskDelay((TickType_t)ticks_left);
+    }
+    gpio_set_level(pin, 0);
+}
+
+/* Обрабатывает старые короткие сигналы и новые сообщения с ограниченной длительностью. */
 static void indicator_task(void *context)
 {
     (void)context;
     int server = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (server < 0) {
+        ESP_LOGE("indicator", "Не удалось открыть UDP-сокет");
         vTaskDelete(NULL);
         return;
     }
     struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(INDICATOR_PORT),
                                 .sin_addr.s_addr = htonl(INADDR_ANY)};
     if (bind(server, (struct sockaddr *)&local, sizeof(local)) != 0) {
+        ESP_LOGE("indicator", "Не удалось открыть UDP-порт %u", INDICATOR_PORT);
         close(server);
         vTaskDelete(NULL);
         return;
     }
+    ESP_LOGI("indicator", "UDP-приёмник запущен на порту %u", INDICATOR_PORT);
 
     while (true) {
-        char color[16] = {0};
+        char command[64] = {0};
         struct sockaddr_in sender = {0};
         socklen_t sender_len = sizeof(sender);
-        int received = recvfrom(server, color, sizeof(color) - 1, 0,
+        int received = recvfrom(server, command, sizeof(command) - 1, 0,
                                 (struct sockaddr *)&sender, &sender_len);
         if (received <= 0) continue;
+        if (received >= (int)sizeof(command) - 1) {
+            const char reply[] = "ERR length";
+            sendto(server, reply, sizeof(reply) - 1, 0, (struct sockaddr *)&sender, sender_len);
+            continue;
+        }
 
-        gpio_num_t pin = indicator_gpio(color);
-        bool test = strcmp(color, "test") == 0;
-        bool valid = pin != GPIO_NUM_NC || test;
+        gpio_num_t pin = GPIO_NUM_NC;
+        char *color = NULL;
+        unsigned duration = 0;
+        unsigned frequency = 0;
+        if (strncmp(command, "msg ", 4) == 0) {
+            if (!indicator_parse_message(command, &pin, &color, &duration, &frequency)) {
+                const char reply[] = "ERR msg";
+                sendto(server, reply, sizeof(reply) - 1, 0, (struct sockaddr *)&sender, sender_len);
+                continue;
+            }
+            char reply[48];
+            int reply_len = snprintf(reply, sizeof(reply), "OK msg %s %u %u",
+                                     color, duration, frequency);
+            if (reply_len <= 0 || reply_len >= (int)sizeof(reply) ||
+                sendto(server, reply, reply_len, 0, (struct sockaddr *)&sender, sender_len) < 0) {
+                continue;
+            }
+            indicator_blink(pin, duration, frequency);
+            continue;
+        }
+
+        gpio_num_t legacy_pin = indicator_gpio(command);
+        bool test = strcmp(command, "test") == 0;
+        bool valid = legacy_pin != GPIO_NUM_NC || test;
         if (!valid) {
-            const char reply[] = "ERR color";
+            const char reply[] = "ERR command";
             sendto(server, reply, sizeof(reply) - 1, 0, (struct sockaddr *)&sender, sender_len);
             continue;
         }
@@ -113,7 +215,7 @@ static void indicator_task(void *context)
                                      INDICATOR_YELLOW, INDICATOR_GREEN};
         size_t color_count = test ? sizeof(colors) / sizeof(colors[0]) : 1;
         for (size_t i = 0; i < color_count; ++i) {
-            gpio_num_t selected = test ? colors[i] : pin;
+            gpio_num_t selected = test ? colors[i] : legacy_pin;
             unsigned pulse_count = test ? 1 : 3;
             for (unsigned pulse = 0; pulse < pulse_count; ++pulse) {
                 gpio_set_level(selected, 1);
@@ -438,6 +540,7 @@ static void start_wifi(const char *ssid, const char *psk)
 void app_main(void)
 {
     indicator_init();
+    indicator_startup_sequence();
     gpio_reset_pin(READY_LED);
     gpio_set_direction(READY_LED, GPIO_MODE_OUTPUT);
     gpio_set_level(READY_LED, 0);
@@ -468,6 +571,11 @@ void app_main(void)
     start_wifi(ssid, psk);
     secure_clear(psk, sizeof(psk));
 
+    /* Слушает UDP параллельно с подключением Wi-Fi и блокирующим ожиданием PPP. */
+    if (xTaskCreate(indicator_task, "indicator_udp", 4096, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE("indicator", "Не удалось запустить UDP-индикатор");
+    }
+
     xEventGroupWaitBits(wifi_events, WIFI_READY_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
 
     eppp_config_t config = EPPP_DEFAULT_SERVER_CONFIG();
@@ -487,10 +595,6 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(esp_netif_napt_enable(ppp));
     gpio_set_level(READY_LED, 1);
-
-    if (xTaskCreate(indicator_task, "indicator_udp", 4096, NULL, 4, NULL) != pdPASS) {
-        ESP_LOGE("indicator", "Не удалось запустить UDP-индикатор");
-    }
 
     serve_ssh();
 }
