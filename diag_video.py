@@ -56,9 +56,19 @@ class VideoSource:
         self.window = Gtk.Window(title='AI Video Map — диагностическое видео')
         self.window.add(self.sink.get_property('widget'))
         screen = self.window.get_screen()
-        self.window.fullscreen_on_monitor(screen, screen.get_primary_monitor())
+        monitor = screen.get_primary_monitor()
+        geometry = screen.get_monitor_geometry(monitor)
+        # Openbox выбирает экран по фактической позиции уже показанного окна.
+        self.window.move(geometry.x + 50, geometry.y + 50)
         self.window.connect('destroy', lambda _window: Gtk.main_quit())
         self.window.show_all()
+
+        def show_fullscreen():
+            """Развернуть окно после применения начальной позиции."""
+            self.window.fullscreen_on_monitor(screen, monitor)
+            return False
+
+        GLib.timeout_add(200, show_fullscreen)
 
         self.bus = self.player.get_bus()
         self.bus.add_signal_watch()

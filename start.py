@@ -22,6 +22,7 @@ import subprocess
 import sys
 
 env = dict(os.environ, DISPLAY=':0', XAUTHORITY=f'/run/user/{os.getuid()}/gdm/Xauthority')
+prepare_display(env)
 player = subprocess.Popen(
     ['ffplay', '-hide_banner', '-loglevel', 'error', '-an', '-fs', '-loop', '0',
      '-window_title', 'AI_Video_Map_Source', sys.argv[1]],
@@ -83,6 +84,7 @@ def main():
     parser = argparse.ArgumentParser(description='Единый запуск видеостенда')
     parser.add_argument('filename', nargs='?', default='AvatarG0007.mp4',
                         help='Имя видео в /home/work/video на MiniBook')
+    parser.add_argument('--device', help='Путь к видеовходу V4L2 на ноутбуке')
     parser.add_argument('--seconds', type=float, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.filename in ('', '.', '..') or os.path.basename(args.filename) != args.filename:
@@ -100,7 +102,9 @@ def main():
         return 130
     if preflight.returncode != 0:
         raise RuntimeError('Проверьте доступ к MiniBook, видео, ffplay, python3 и графический сеанс')
-    remote = 'exec ' + shlex.join(['python3', '-u', '-c', PLAYER_SCRIPT, video_path])
+    display_helper = (ROOT / 'source_display.py').read_text(encoding='utf-8')
+    remote = 'exec ' + shlex.join(['python3', '-u', '-c',
+                                   display_helper + '\n' + PLAYER_SCRIPT, video_path])
     source = viewer = None
     try:
         print(f'[Старт] Запускаю видео на MiniBook: {video_path}', flush=True)
@@ -112,6 +116,8 @@ def main():
         if source.poll() is not None:
             raise RuntimeError(f'Видеоплеер MiniBook завершился: {source.returncode}')
         cmd = [sys.executable, '-u', str(ROOT / 'live.py')]
+        if args.device:
+            cmd += ['--device', args.device]
         if args.seconds > 0:
             cmd += ['--seconds', str(args.seconds)]
         print('[Старт] Открываю навигацию на мониторе; Q или Esc — выход.', flush=True)

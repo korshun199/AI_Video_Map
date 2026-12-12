@@ -83,7 +83,9 @@ class DiagnosticWindow:
             self.status('Укажи имя файла из /home/work/video на MiniBook')
             return
         try:
-            helper = (ROOT / 'diag_video.py').read_text(encoding='utf-8')
+            helper = (ROOT / 'source_display.py').read_text(encoding='utf-8')
+            helper += '\nimport os\nprepare_display(os.environ)\n'
+            helper += (ROOT / 'diag_video.py').read_text(encoding='utf-8')
             command = 'exec env DISPLAY=:0 XAUTHORITY="/run/user/$(id -u)/gdm/Xauthority" '
             command += shlex.join(['python3', '-u', '-c', helper, f'/home/work/video/{filename}'])
             ssh = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', mini_target(), command]

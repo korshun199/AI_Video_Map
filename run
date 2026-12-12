@@ -78,14 +78,34 @@ show_help() {
     echo "                        2: AvatarG0007.mp4 с 0с (весь второй вылет)"
     echo "                        3: AvatarG0006.mp4 с 0с (по собственной карте)"
     echo "  ./run turn-demo [--check] — Учебная карта и контрольный сценарий"
+    echo "  ./run rooms [--manual|--find-cat] [--headless] — Комнаты и поиск кота в Gazebo"
     echo "  ./run plan          — Веб-планировщик миссии (http://127.0.0.1:8096/)"
     echo "  ./run map --name ИМЯ --video ФАЙЛ [--video ФАЙЛ ...] — Построить карту"
     echo "  ./run capture [УСТРОЙСТВО] — Показать поток HDMI-оцифровщика (выход: Q)"
     echo "  ./run live [ПАРАМЕТРЫ] — Видеопоток и поиск узла карты (выход: Q)"
-    echo "  ./run start [ИМЯ_ФАЙЛА] — Видео на MiniBook и навигация"
+    echo "  ./run start [ИМЯ_ФАЙЛА] [--device УСТРОЙСТВО] — Видео на MiniBook и навигация"
     echo "  ./run diag [ИМЯ_ФАЙЛА]  — Панель диагностики, видео на MiniBook и карта"
     echo "  ./run fan-test      — Краткая проверка вентилятора Orange Pi 5 через sudo"
+    echo "  ./run esp-led [цвет] — Моргание ESP32: blue/red/yellow/green; test — все цвета"
+    echo "  ./run esp-led-update — Записать версию ESP32 с цветовым индикатором по USB"
     echo "  ./run opi-init      — Создать каталог проекта на Orange Pi 5 через sudo"
+    echo "  ./run opi-ufi-info  — Диагностика модема на Orange Pi через sudo"
+    echo "  ./run opi-esp-info  — Чтение типа ESP32 и Flash с временным перезапуском"
+    echo "  ./run opi-esp-update — Запись приложения ESP32 и запуск PPP на 115200 бод"
+    echo "  ./run opi-wifi [reconnect] — Настроить PPP; после обновления ESP32 использовать reconnect"
+    echo "  ./run opi-wifi-fix  — Исправить скорость PPP и проверить связь через ESP32"
+    echo "  ./run opi-wifi-route — Включить маршруты связи Orange Pi через ESP32"
+    echo "  ./run opi-wifi-route-rollback — Убрать маршрут, добавленный для ESP32"
+    echo "  ./run opi-wifi-dns — Настроить DNS Orange Pi через ESP32"
+    echo "  ./run opi-wifi-dns-rollback — Убрать настройку DNS проекта"
+    echo "  ./run opi-wifi-fix-rollback — Вернуть PPP-файл до исправления"
+    echo "  ./run opi-wifi-diag — Read-only диагностика PPP и UART на Orange Pi"
+    echo "  ./run opi-uart-check — Проверка стартового UART ESP32 с восстановлением PPP"
+    echo "  ./run opi-ppp-trace — Временный подробный журнал PPP"
+    echo "  ./run opi-wifi-rollback — Откатить boot-конфиг и PPP-настройку Orange Pi"
+    echo "  ./run opi-kiosk-off  — Остановить CASE и отключить её автозапуск (sudo на Orange Pi)"
+    echo "  ./run opi-kiosk-on   — Восстановить запуск CASE из сохранённой копии"
+    echo "  ./run links [--sudo|--orange-only] — Архив подключений и ключей"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
     echo "  ./run help          — Показать эту справку"
     echo -e "${CYAN}Лог каждого запуска пишется в:${RESET} ${LOG_FILE}"
@@ -218,6 +238,7 @@ orange_ssh_target() {
     printf '%s\n' "${target}"
 }
 
+# Передаёт короткую программу мигания без установки файлов на Orange Pi.
 # Проверяет модель удалённой платы и запускает временный PWM-тест с восстановлением.
 action_fan_test() {
     local target model payload remote_command
@@ -251,6 +272,247 @@ action_opi_init() {
         'test -w /home/work/AI_Video_Map1/tmp && stat -c "%U:%G %a %n" /home/work/AI_Video_Map1 /home/work/AI_Video_Map1/tmp'
 }
 
+# Читает сведения модема на Orange Pi; сетевые настройки не изменяет.
+action_opi_ufi_info() {
+    local target model payload remote_command
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "${model}" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
+    payload="$(base64 -w0 "${PROJECT_DIR}/onboard/ufi_info.py")" || return 1
+    remote_command="sudo python3 -c 'import base64; exec(base64.b64decode(\"${payload}\"))'"
+    echo -e "${YELLOW}[Orange Pi] Только чтение модема; sudo выполняет владелец.${RESET}"
+    ssh -tt -o ConnectTimeout=8 "${target}" "${remote_command}"
+}
+
+# Читает модель ESP32 и Flash, временно перезапуская чип без записи.
+action_opi_esp_info() {
+    local target model payload remote_command
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "${model}" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
+    payload="$(base64 -w0 "${PROJECT_DIR}/onboard/esp_info.py")" || return 1
+    remote_command="python3 -c 'import base64; exec(base64.b64decode(\"${payload}\"))'"
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" "${remote_command}"
+}
+
+# Обновляет только приложение ESP32, сохраняя PPP-параметры Wi-Fi в NVS.
+action_esp_led_update() {
+    local image image_sha
+    image="${PROJECT_DIR}/tmp/espwifi-uart/.pio/esp32dev/firmware.bin"
+    if [[ ! -s "${image}" ]]; then
+        echo -e "${RED}[ОШИБКА] Собранный образ ESP32 не найден.${RESET}" >&2
+        return 1
+    fi
+    if [[ ! -c /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0 ]]; then
+        echo -e "${RED}[ОШИБКА] CH340 ESP32 на ноутбуке не найден.${RESET}" >&2
+        return 1
+    fi
+    image_sha="$(sha256sum "${image}" | cut -d' ' -f1)" || return 1
+    echo -e "${YELLOW}[ESP32] Записываю приложение с цветовым индикатором; Wi-Fi NVS сохраняется.${RESET}"
+    python3 -B -u "${PROJECT_DIR}/onboard/esp_info.py" flash-local "${image}" "${image_sha}"
+}
+
+# Обновляет только приложение ESP32, затем поднимает PPP с сохранёнными Wi-Fi данными.
+action_opi_esp_update() {
+    local target model image image_sha temperature_raw
+    target="$(orange_ssh_target)" || return 1
+    image="${PROJECT_DIR}/tmp/espwifi-uart/.pio/esp32dev/firmware.bin"
+    if [[ ! -s "${image}" ]]; then
+        echo -e "${RED}[ОШИБКА] Образ ESP32 не найден: ${image}${RESET}" >&2
+        return 1
+    fi
+    if [[ ! -c /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0 ]]; then
+        echo -e "${RED}[ОШИБКА] CH340 ESP32 на ноутбуке не найден.${RESET}" >&2
+        return 1
+    fi
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" "tr -d '\000' </proc/device-tree/model")" || return 1
+    if [[ "${model}" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
+    temperature_raw="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        'cat /sys/class/thermal/thermal_zone*/temp | sort -nr | head -1')" || return 1
+    if [[ ! "${temperature_raw}" =~ ^[0-9]+$ ]] || (( temperature_raw >= 65000 )); then
+        echo -e "${RED}[ОШИБКА] Температура Orange Pi не определена или достигла 65 °C; остановка.${RESET}" >&2
+        return 1
+    fi
+    echo -e "${YELLOW}[ESP32] Питание через USB ноутбука; провод 5 В к VIN должен быть отсоединён.${RESET}"
+    image_sha="$(sha256sum "${image}" | cut -d' ' -f1)" || return 1
+    echo "[Образ] SHA-256: ${image_sha}"
+    python3 -B -u "${PROJECT_DIR}/onboard/esp_info.py" flash-local "${image}" "${image_sha}" || return 1
+    echo -e "${YELLOW}[Orange Pi] Обновляю PPP на 115200 с сохранёнными Wi-Fi данными. Для sudo нужен пароль Orange Pi.${RESET}"
+    action_opi_wifi reconnect
+}
+
+action_opi_wifi() {
+    # Определяет плату, доставляет сценарий и проводит настройку через ESP32.
+    local target model payload mode remote_command result attempt ready
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$target" "tr -d '\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5: $model$RESET" >&2
+        return 1
+    fi
+
+    if [[ "${1:-}" == "rollback" ]]; then
+        mode="rollback"
+    elif [[ "${1:-}" == "fix-rollback" ]]; then
+        mode="fix-rollback"
+    elif [[ "${1:-}" == "diag" ]]; then
+        mode="diag"
+    elif [[ "${1:-}" == "trace" ]]; then
+        mode="trace"
+    elif [[ "${1:-}" == "reconnect" ]]; then
+        mode="reconnect"
+    elif [[ "${1:-}" == "routes" ]]; then
+        mode="routes"
+    elif [[ "${1:-}" == "routes-rollback" ]]; then
+        mode="routes-rollback"
+    elif ssh -o BatchMode=yes -o ConnectTimeout=5 "$target" "test -c /dev/ttyS0"; then
+        mode="connect"
+    else
+        mode="prepare"
+    fi
+
+    payload="$(base64 -w0 "$PROJECT_DIR/onboard/opi_wifi.py")" || return 1
+    remote_command="sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"opi_wifi.py\", \"exec\"))' $mode"
+
+    if [[ "$mode" == "diag" || "$mode" == "trace" || "$mode" == "fix-rollback" || "$mode" == "routes" || "$mode" == "routes-rollback" ]]; then
+        ssh -tt -o ConnectTimeout=8 "$target" "$remote_command"
+        return $?
+    fi
+
+    if [[ "$mode" == "prepare" ]]; then
+        echo -e "$YELLOW[Orange Pi] Включаю UART, ставлю PPP и сохраняю один рабочий boot-конфиг.$RESET"
+        ssh -tt -o ConnectTimeout=8 "$target" "$remote_command"
+        result=$?
+        if [[ $result -ne 0 && $result -ne 42 && $result -ne 255 ]]; then
+            return "$result"
+        fi
+
+        echo -e "$YELLOW[Orange Pi] Жду перезагрузку и появления /dev/ttyS0...$RESET"
+        ready=0
+        for attempt in $(seq 1 60); do
+            if ssh -o BatchMode=yes -o ConnectTimeout=3 "$target" "test -c /dev/ttyS0"; then
+                ready=1
+                break
+            fi
+            sleep 2
+        done
+        if [[ $ready -ne 1 ]]; then
+            echo -e "$RED[ОШИБКА] UART не появился за 120 секунд; Ethernet оставлен без изменений.$RESET" >&2
+            return 1
+        fi
+        mode="connect"
+        remote_command="sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"opi_wifi.py\", \"exec\"))' $mode"
+    fi
+
+    if [[ "$mode" == "rollback" ]]; then
+        ssh -tt -o ConnectTimeout=8 "$target" "$remote_command"
+        result=$?
+        if [[ $result -eq 42 || $result -eq 255 ]]; then
+            echo -e "$YELLOW[ОТКАТ] Orange Pi перезагружается.$RESET"
+            return 0
+        fi
+        return "$result"
+    fi
+
+    if [[ "$mode" == "reconnect" ]]; then
+        echo -e "$YELLOW[Wi-Fi] Использую сохранённые в ESP32 настройки; пароль Wi-Fi не требуется.$RESET"
+    else
+        echo -e "$YELLOW[Wi-Fi] SSID по умолчанию — BSP; пароль вводится скрыто и не попадает в лог.$RESET"
+    fi
+    ssh -tt -o ConnectTimeout=8 "$target" "$remote_command"
+}
+
+# Проверяет стартовый маркер ESP32 на UART, временно останавливая PPP.
+action_opi_uart_check() {
+    local target
+    target="$(orange_ssh_target)" || return 1
+    python3 -B -u "${PROJECT_DIR}/onboard/uart_check.py" "${target}"
+}
+
+# Включает или отключает полноэкранную оболочку CASE на Orange Pi.
+action_opi_kiosk() {
+    local target model payload mode remote_command
+    mode="${1:-off}"
+    if [[ "${mode}" != 'off' && "${mode}" != 'on' ]]; then
+        echo -e "${RED}[ОШИБКА] Режим CASE должен быть off или on.${RESET}" >&2
+        return 1
+    fi
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 "${target}" \
+        "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "${model}" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
+    payload="$(base64 -w0 "${PROJECT_DIR}/onboard/case_kiosk.py")" || return 1
+    remote_command="sudo python3 -c 'import base64,sys; exec(compile(base64.b64decode(\"${payload}\"), \"case_kiosk.py\", \"exec\"))' ${mode}"
+    if [[ "${mode}" == 'off' ]]; then
+        echo -e "${YELLOW}[Orange Pi] Сохраняю unit, останавливаю CASE и отключаю её автозапуск.${RESET}"
+    else
+        echo -e "${YELLOW}[Orange Pi] Восстанавливаю CASE из сохранённого состояния.${RESET}"
+    fi
+    ssh -tt -o ConnectTimeout=8 "${target}" "${remote_command}"
+}
+
+# Выполняет DNS-настройку на Orange Pi через проверенный SSH-мост ESP32.
+action_opi_wifi_dns() {
+    local target user wifi_target model payload mode
+    target="$(orange_ssh_target)" || return 1
+    user="${target%@*}"
+    wifi_target="${user}@192.168.20.131"
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes "$wifi_target" "tr -d '\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "$RED[ОШИБКА] SSH через ESP32 ведёт не к Orange Pi 5.$RESET" >&2
+        return 1
+    fi
+    mode="${1:-install}"
+    [[ "$mode" == install || "$mode" == rollback ]] || return 1
+    payload="$(base64 -w0 "$PROJECT_DIR/onboard/opi_dns.py")" || return 1
+    ssh -tt -o ConnectTimeout=10 -o StrictHostKeyChecking=yes "$wifi_target" \
+        "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"opi_dns.py\", \"exec\"))' $mode"
+}
+
+# Запускает Gazebo Harmonic из системы или из распакованного стенда в tmp.
+action_rooms() {
+    if [[ -z "${PYTHON_BIN}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден Python с зависимостями навигации${RESET}" >&2
+        return 1
+    fi
+    local gz_usr="${PROJECT_DIR}/tmp/gz-local/root/usr"
+    if [[ -x "${gz_usr}/bin/proot" ]]; then
+        export AI_MAP_PROOT="${gz_usr}/bin/proot"
+    fi
+    if [[ -x "${gz_usr}/bin/gz" ]]; then
+        local gz_lib="${gz_usr}/lib/$(gcc -print-multiarch)"
+        export AI_MAP_GZ="${gz_usr}/bin/gz"
+        export LD_LIBRARY_PATH="${gz_usr}/lib:${gz_lib}:${gz_lib}/OGRE-2.3${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        export GZ_CONFIG_PATH="${gz_usr}/share/gz"
+        export GZ_SIM_SYSTEM_PLUGIN_PATH="${gz_lib}/gz-sim-8/plugins"
+        export GZ_SIM_PHYSICS_ENGINE_PATH="${gz_lib}/gz-physics-7/engine-plugins"
+        export GZ_RENDERING_PLUGIN_PATH="${gz_lib}/gz-rendering-8/engine-plugins"
+        export GZ_RENDERING_RESOURCE_PATH="${gz_usr}/share/gz/gz-rendering8"
+        export OGRE2_RESOURCE_PATH="${gz_lib}/OGRE-2.3/OGRE"
+        export PYTHONPATH="${gz_usr}/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+    elif ! command -v gz >/dev/null && [[ "${1:-}" != --help && "${1:-}" != -h ]]; then
+        echo -e "${RED}[ОШИБКА] Для rooms нужен Gazebo Harmonic (gz sim 8) с Python-модулями gz${RESET}" >&2
+        return 1
+    fi
+    # Системные Python-модули Gazebo также доступны из виртуального окружения.
+    export PYTHONPATH="${PYTHONPATH:+${PYTHONPATH}:}/usr/lib/python3/dist-packages"
+    "${PYTHON_BIN}" -B -u "${PROJECT_DIR}/rooms.py" "$@"
+}
+
 ACTION="${1:-help}"
 shift || true
 
@@ -260,6 +522,9 @@ case "${ACTION}" in
         ;;
     turn-demo)
         run_logged python3 -u "${PROJECT_DIR}/sim_turn.py" "$@"
+        ;;
+    rooms)
+        run_logged_start action_rooms "$@"
         ;;
     plan)
         action_plan "${1:-8096}"
@@ -300,8 +565,65 @@ case "${ACTION}" in
     fan-test)
         run_logged action_fan_test
         ;;
+    esp-led|opi-led)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/esp_led.py" "$@"
+        ;;
     opi-init)
         run_logged action_opi_init
+        ;;
+    opi-ufi-info)
+        run_logged action_opi_ufi_info
+        ;;
+    opi-esp-info)
+        run_logged action_opi_esp_info
+        ;;
+    esp-led-update)
+        run_logged action_esp_led_update
+        ;;
+    opi-esp-update)
+        run_logged action_opi_esp_update
+        ;;
+    opi-wifi)
+        run_logged action_opi_wifi "$@"
+        ;;
+    opi-wifi-fix)
+        run_logged action_opi_wifi reconnect
+        ;;
+    opi-wifi-route)
+        run_logged action_opi_wifi routes
+        ;;
+    opi-wifi-route-rollback)
+        run_logged action_opi_wifi routes-rollback
+        ;;
+    opi-wifi-dns)
+        run_logged action_opi_wifi_dns install
+        ;;
+    opi-wifi-dns-rollback)
+        run_logged action_opi_wifi_dns rollback
+        ;;
+    opi-wifi-fix-rollback)
+        run_logged action_opi_wifi fix-rollback
+        ;;
+    opi-wifi-diag)
+        run_logged action_opi_wifi diag
+        ;;
+    opi-uart-check)
+        run_logged action_opi_uart_check
+        ;;
+    opi-ppp-trace)
+        run_logged action_opi_wifi trace
+        ;;
+    opi-wifi-rollback)
+        run_logged action_opi_wifi rollback
+        ;;
+    opi-kiosk-off)
+        run_logged action_opi_kiosk off
+        ;;
+    opi-kiosk-on)
+        run_logged action_opi_kiosk on
+        ;;
+    links)
+        run_logged python3 -B -u "${PROJECT_DIR}/links.py" "$@"
         ;;
     status)
         run_logged action_status

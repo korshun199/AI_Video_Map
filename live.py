@@ -12,6 +12,11 @@ import sys
 import threading
 import time
 
+# Ограничиваем вложенные пулы NumPy/BLAS до загрузки библиотек: видеозахвату
+# и отображению тоже нужны процессорные ресурсы.
+os.environ['OPENBLAS_NUM_THREADS'] = '2'
+os.environ['OMP_NUM_THREADS'] = '4'
+
 import cv2
 import numpy as np
 import yaml
@@ -62,7 +67,10 @@ def device_path(value):
     """Выбрать указанный вход либо единственный известный HDMI-оцифровщик."""
     paths = [value] if value else glob.glob('/dev/v4l/by-id/usb-UltraSemi_USB3_Video_*-video-index0')
     if len(paths) != 1:
-        raise RuntimeError(f"Не найден единственный видеовход: {len(paths)}; укажите --device")
+        raise RuntimeError(
+            f"Не найден единственный HDMI-оцифровщик UltraSemi (найдено: {len(paths)}); "
+            "подключите USB-оцифровщик к ноутбуку или укажите --device /dev/videoN"
+        )
     if not os.path.exists(paths[0]):
         raise RuntimeError(f"Видеовход недоступен: {paths[0]}")
     return paths[0]
@@ -309,7 +317,8 @@ def main():
     events.write('Загрузка карты и моделей')
     with open(args.config, encoding='utf-8') as config:
         cfg = yaml.safe_load(config)
-        nav = VisualNavigator(args.map, cfg)
+    cv2.setNumThreads(2)
+    nav = VisualNavigator(args.map, cfg, cpu_threads=4)
     min_inliers = int(cfg['navigator']['min_inliers_localize'])
     fonts = (ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 20),
              ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 23))

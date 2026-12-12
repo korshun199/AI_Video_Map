@@ -22,11 +22,11 @@ from map_io import load_map
 class VisualNavigator:
     """Локализатор дрона в пространстве по предрассчитанной карте местности."""
 
-    def __init__(self, map_dir: str, cfg: Dict):
+    def __init__(self, map_dir: str, cfg: Dict, cpu_threads: Optional[int] = None):
         """Загружает карту местности, нейросетевой движок и строит индекс быстрого поиска."""
         self.cfg = cfg
         self.ncfg = cfg["navigator"]
-        self.engine = VisionEngine(cfg)
+        self.engine = VisionEngine(cfg, cpu_threads=cpu_threads)
         self.manifest, self.graph, self.features_by_id = load_map(map_dir)
         self.map_dir = map_dir
         self.nodes = self.graph["nodes"]

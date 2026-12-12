@@ -5,6 +5,8 @@
 /saves/
 /logs/
 /tmp/
+/onboard/tmp/
+/.codex-attachments/
 /.venv/
 __pycache__/
 *.py[cod]
