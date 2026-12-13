@@ -108,6 +108,13 @@ show_help() {
     echo "  ./run opi-kiosk-on   — Восстановить запуск CASE из сохранённой копии"
     echo "  ./run links [--sudo|--orange-only] — Архив подключений и ключей"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
+    echo "  ./run fc-magcal --start [--port ПУТЬ] — Стендовая калибровка компаса с автоотменой"
+    echo "  ./run fc-dfu        — Перевести текущую TBF81 в системный DFU командой Betaflight"
+    echo "  ./run fc-backup     — Дважды считать и сверить Flash TBF81 (только чтение)"
+    echo "  ./run fc-build-tbf81 — Собрать ArduCopter для TBF81_GENERIC_F4UNI"
+    echo "  ./run fc-build-tbf81-uartdiag — Собрать локальную диагностику UART2 RX"
+    echo "  ./run fc-flash-tbf81-uartdiag — Сохранить Flash и записать диагностику UART2 RX"
+    echo "  ./run fc-flash-tbf81 — Стереть/записать TBF81 из ROM DFU и сверить readback"
     echo "  ./run help          — Показать эту справку"
     echo -e "${CYAN}Лог каждого запуска пишется в:${RESET} ${LOG_FILE}"
 }
@@ -484,6 +491,42 @@ action_opi_wifi_dns() {
         "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"opi_dns.py\", \"exec\"))' $mode"
 }
 
+# Запускает стендовую калибровку компаса через один непрерывный MAVLink-сеанс.
+action_fc_magcal() {
+    local mode="${1:-}" candidate python_bin=""
+    local -a candidates=()
+
+    if [[ "${mode}" != "--start" || "$#" -lt 1 ]]; then
+        echo -e "${YELLOW}Использование: ./run fc-magcal --start [--port ПУТЬ]${RESET}" >&2
+        echo -e "${YELLOW}Без --start команда ничего не отправляет полётнику.${RESET}" >&2
+        return 2
+    fi
+    shift
+
+    candidates=(
+        "${HOME}/venv-ardupilot/bin/python3"
+        "${PROJECT_DIR}/.venv/bin/python3"
+        "$(command -v python3 2>/dev/null || true)"
+        "/usr/bin/python3"
+    )
+    for candidate in "${candidates[@]}"; do
+        if [[ -n "${candidate}" && -x "${candidate}" ]] && \
+            "${candidate}" -c 'import pymavlink, serial' >/dev/null 2>&1; then
+            python_bin="${candidate}"
+            break
+        fi
+    done
+    if [[ -z "${python_bin}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден Python с pymavlink и pyserial${RESET}" >&2
+        return 1
+    fi
+
+    echo -e "${YELLOW}[Проверка] Перед запуском оставьте аккумулятор отключённым; " \
+        "программа проверит связь, разоружение и здоровье компаса.${RESET}"
+    cd "${PROJECT_DIR}" || return 1
+    MAVLINK20=1 "${python_bin}" -B -u "${PROJECT_DIR}/fc/magcal.py" --start "$@"
+}
+
 # Запускает Gazebo Harmonic из системы или из распакованного стенда в tmp.
 action_rooms() {
     if [[ -z "${PYTHON_BIN}" ]]; then
@@ -631,6 +674,27 @@ case "${ACTION}" in
         ;;
     status)
         run_logged action_status
+        ;;
+    fc-magcal)
+        run_logged action_fc_magcal "$@"
+        ;;
+    fc-dfu)
+        run_logged python3 -B -u "${PROJECT_DIR}/fc/enter_tbf81_dfu.py" "$@"
+        ;;
+    fc-backup)
+        run_logged python3 -B -u "${PROJECT_DIR}/fc/save_tbf81_flash.py" "$@"
+        ;;
+    fc-build-tbf81)
+        run_logged bash "${PROJECT_DIR}/fc/build_tbf81.sh" "$@"
+        ;;
+    fc-build-tbf81-uartdiag)
+        run_logged bash "${PROJECT_DIR}/fc/build_tbf81_uart_diag.sh" "$@"
+        ;;
+    fc-flash-tbf81-uartdiag)
+        run_logged python3 -B -u "${PROJECT_DIR}/fc/flash_tbf81_uart_diag.py" "$@"
+        ;;
+    fc-flash-tbf81)
+        run_logged python3 -B -u "${PROJECT_DIR}/fc/flash_tbf81.py" "$@"
         ;;
     help|-h|--help)
         run_logged show_help
