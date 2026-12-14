@@ -1,22 +1,26 @@
 diff --git a/libraries/AP_RCProtocol/AP_RCProtocol.cpp b/libraries/AP_RCProtocol/AP_RCProtocol.cpp
 --- a/libraries/AP_RCProtocol/AP_RCProtocol.cpp
 +++ b/libraries/AP_RCProtocol/AP_RCProtocol.cpp
-@@ -370,8 +370,14 @@ void AP_RCProtocol::check_added_uart(void)
+@@ -370,8 +370,18 @@ void AP_RCProtocol::check_added_uart(void)
      if (!added.opened) {
          added.opened = true;
          added.last_config_change_ms = AP_HAL::millis();
          serial_configs[added.config_num].apply_to_uart(added.uart);
      }
 +#if defined(AP_RC_PROTOCOL_UART_DIAG) && AP_RC_PROTOCOL_UART_DIAG
-+    // Счётчики ограничены только диагностической сборкой и не меняют декодирование.
++    // Счётчики ограничены диагностической сборкой и не меняют декодирование.
 +    static uint32_t rx2_bytes_total = 0;
 +    static uint32_t rx2_bytes_last_report = 0;
++#if AP_RCPROTOCOL_CRSF_ENABLED
++    static uint32_t rx2_crsf_frames_total = 0;
++    static uint32_t rx2_crsf_frames_last_report = 0;
++#endif
 +    static uint32_t rx2_report_time_ms = 0;
 +#endif
  #if AP_RC_CHANNEL_ENABLED
      rc_protocols_mask = rc().enabled_protocols();
  #endif
-@@ -381,8 +387,11 @@ void AP_RCProtocol::check_added_uart(void)
+@@ -381,8 +391,27 @@ void AP_RCProtocol::check_added_uart(void)
      uint32_t n = added.uart->available();
      n = MIN(n, 255U);
      for (uint8_t i=0; i<n; i++) {
@@ -25,27 +29,68 @@ diff --git a/libraries/AP_RCProtocol/AP_RCProtocol.cpp b/libraries/AP_RCProtocol
 +#if defined(AP_RC_PROTOCOL_UART_DIAG) && AP_RC_PROTOCOL_UART_DIAG
 +            rx2_bytes_total++;
 +#endif
++#if defined(AP_RC_PROTOCOL_UART_DIAG) && AP_RC_PROTOCOL_UART_DIAG && AP_RCPROTOCOL_CRSF_ENABLED
++            // Сверяем принятые CRSF RC-кадры до и после обработки каждого байта UART2.
++            AP_RCProtocol_Backend *crsf_backend = backend[AP_RCProtocol::CRSF];
++            const uint32_t crsf_frames_before = crsf_backend ? crsf_backend->get_rc_frame_count() : 0;
++            const uint32_t last_input_before = _last_input_ms;
++            const AP_RCProtocol::rcprotocol_t protocol_before = _detected_protocol;
++#endif
              process_byte(uint8_t(b), current_baud);
++#if defined(AP_RC_PROTOCOL_UART_DIAG) && AP_RC_PROTOCOL_UART_DIAG && AP_RCPROTOCOL_CRSF_ENABLED
++            const uint32_t crsf_frames_after = crsf_backend ? crsf_backend->get_rc_frame_count() : 0;
++            if (crsf_backend && _detected_protocol == AP_RCProtocol::CRSF &&
++                (crsf_frames_after > crsf_frames_before ||
++                 protocol_before != AP_RCProtocol::CRSF ||
++                 _last_input_ms != last_input_before)) {
++                rx2_crsf_frames_total++;
++            }
++#endif
          }
      }
-@@ -403,4 +412,22 @@ void AP_RCProtocol::check_added_uart(void)
+@@ -403,4 +432,47 @@ void AP_RCProtocol::check_added_uart(void)
          && now - added.last_config_change_ms > 1000) {
          added.opened = false;
      }
 +#if defined(AP_RC_PROTOCOL_UART_DIAG) && AP_RC_PROTOCOL_UART_DIAG
-+    // Раз в секунду отправляем только число прочитанных байтов и текущую конфигурацию UART.
++    // Раз в секунду передаём скорость UART2 и принятые на нём CRSF RC-кадры.
 +    if (rx2_report_time_ms == 0) {
 +        rx2_report_time_ms = now;
 +    }
 +    if (now - rx2_report_time_ms >= 1000) {
 +        const uint32_t interval_bytes = rx2_bytes_total - rx2_bytes_last_report;
 +        const uint32_t actual_baud = added.uart->get_baud_rate(); // Скорость, реально установленная драйвером.
++#if AP_RCPROTOCOL_CRSF_ENABLED
++        const uint32_t interval_crsf_frames = rx2_crsf_frames_total - rx2_crsf_frames_last_report;
 +        gcs().send_text(MAV_SEVERITY_INFO,
-+                        "RX2:%lu/s B=%lu baud=%lu P=%s",
++                        "RX2:%luB/s CRSF:%lu/s B:%lu baud:%lu",
++                        (unsigned long)interval_bytes,
++                        (unsigned long)interval_crsf_frames,
++                        (unsigned long)rx2_bytes_total,
++                        (unsigned long)actual_baud);
++        rx2_crsf_frames_last_report = rx2_crsf_frames_total;
++        AP_RCProtocol_Backend *crsf_backend = backend[AP_RCProtocol::CRSF];
++        if (crsf_backend) {
++            const uint16_t crsf_values[4] = { crsf_backend->read(0), crsf_backend->read(1),
++                                               crsf_backend->read(2), crsf_backend->read(3) };
++            gcs().send_text(MAV_SEVERITY_INFO, "CRAW:%u,%u,%u,%u",
++                            (unsigned)crsf_values[0], (unsigned)crsf_values[1],
++                            (unsigned)crsf_values[2], (unsigned)crsf_values[3]);
++        }
++#if AP_RC_CHANNEL_ENABLED
++        const uint16_t rcin_values[4] = { hal.rcin->read(0), hal.rcin->read(1),
++                                          hal.rcin->read(2), hal.rcin->read(3) };
++        gcs().send_text(MAV_SEVERITY_INFO, "RCIN:%u,%u,%u,%u",
++                        (unsigned)rcin_values[0], (unsigned)rcin_values[1],
++                        (unsigned)rcin_values[2], (unsigned)rcin_values[3]);
++#endif
++#else
++        gcs().send_text(MAV_SEVERITY_INFO,
++                        "RX2:%luB/s B:%lu baud:%lu",
 +                        (unsigned long)interval_bytes,
 +                        (unsigned long)rx2_bytes_total,
-+                        (unsigned long)actual_baud,
-+                        detected_protocol_name());
++                        (unsigned long)actual_baud);
++#endif
 +        rx2_bytes_last_report = rx2_bytes_total;
 +        rx2_report_time_ms = now;
 +    }

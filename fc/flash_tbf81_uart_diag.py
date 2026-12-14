@@ -23,10 +23,10 @@ BOARD_ID = 7150  # Board ID, вшитый в APJ.
 FLASH_BASE = 0x08000000  # Начало внутренней Flash STM32F405.
 FLASH_SIZE = 1024 * 1024  # Полный размер внутренней Flash.
 APP_LIMIT = 768 * 1024  # До этой границы расположено приложение.
-DIAG_SHA256 = "5010d185273e996c770635f26bae72cc97db6b6efd0ad290561e457b854c14cb"  # Разрешённый образ.
-KNOWN_GOOD_READBACK = TMP_DIR / "tbf81_after_20261213-171125.bin"  # Ранее считанное рабочее приложение.
-KNOWN_GOOD_APP_SIZE = 752444  # Размер проверенного установленного приложения.
-KNOWN_GOOD_APP_SHA256 = "5696df5a7000e6c47ef84fc18a3263cef3a461c82c3228604265a0704de52766"  # Его хеш.
+DIAG_SHA256 = "9ac46df8dd6d06b128cfdb1b566a3fc6560ef72b7d8cd9e82ff38929f677cc91"  # Разрешённый диагностический образ.
+KNOWN_GOOD_READBACK = TMP_DIR / "tbf81-uartdiag-flash-9a41nu9b/readback.bin"  # Последний полный проверенный образ платы.
+KNOWN_GOOD_APP_SIZE = 754044  # Размер установленной диагностической версии.
+KNOWN_GOOD_APP_SHA256 = "9ac46df8dd6d06b128cfdb1b566a3fc6560ef72b7d8cd9e82ff38929f677cc91"  # Её хеш.
 
 
 def sha256_bytes(data):
@@ -62,7 +62,7 @@ def load_diag_image():
             continue
         if values.get("board") != BOARD_NAME or values.get("board_id") != str(BOARD_ID):
             raise RuntimeError("Манифест диагностического образа относится к другой цели.")
-        if values.get("flashed") != "no" or "UART2 RX byte counter" not in values.get("diagnostic_only", ""):
+        if values.get("flashed") != "no" or "UART2 RX byte and accepted CRSF RC-frame counters" not in values.get("diagnostic_only", ""):
             raise RuntimeError("Манифест не подтверждает непрошитый диагностический образ UART2.")
         image_path = Path(values.get("raw_image", "")).resolve()
         if not image_path.is_relative_to(PROJECT_DIR):

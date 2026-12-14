@@ -67,7 +67,7 @@ build_root="$(mktemp -d "$project_dir/tmp/tbf81-uartdiag.XXXXXXXX")" # Уник�
 build_dir="$build_root/build" # Отдельный каталог Waf.
 manifest="$build_root/manifest.txt" # Сводка размера и хеша образа.
 echo "[Диагностика] Вывод сборки: $build_root"
-echo '[Диагностика] В прошивке будет только счётчик байтов UART RX; команды моторам не добавляются.'
+echo '[Диагностика] Сборка считает UART2/CRSF и показывает CRSF-значения каналов до и после RCInput; моторное управление не меняется.'
 
 # Применяет патч только на время изолированной сборки.
 git -C "$source_dir" apply --check "$diag_patch"
@@ -113,7 +113,7 @@ manifest = "\n".join([
     f"sha256={digest}",
     f"raw_image={image_path}",
     f"apj_image={apj_path}",
-    "diagnostic_only=UART2 RX byte counter; no motor-control changes",
+    "diagnostic_only=UART2 byte/frame counters plus CRSF and RCInput channel samples; no motor-control changes",
     "flashed=no",
 ]) + "\n"
 manifest_path.write_text(manifest, encoding="utf-8")
