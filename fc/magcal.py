@@ -433,19 +433,41 @@ def read_guide_input(input_queue: queue.Queue[str | None]) -> None:
             input_queue.put("other")
 
 
-def print_calibration_step(step_index: int, round_number: int) -> None:
-    """Печатает одно положение и понятный способ подтвердить его выполнение."""
+def print_calibration_step(step_index: int, round_number: int, phase: str = "position") -> None:
+    """Показывает отдельно установку положения или выполнение оборота."""
     title, direction = CALIBRATION_STEPS[step_index]
-    print(
-        f"[Круг {round_number}, шаг {step_index + 1}/6] {title}. {direction}",
-        flush=True,
-    )
-    print(
-        "  Удерживая эту сторону направленной в пол, медленно оберни дрон вокруг "
-        "вертикальной оси на 360° в любую сторону и вернись в исходное положение.",
-        flush=True,
-    )
-    print("  После полного поворота нажми ПРОБЕЛ. Для отмены нажми q.", flush=True)
+    color = "\033[1;36m" if sys.stdin.isatty() else ""
+    reset = "\033[0m" if color else ""
+    if phase == "position":
+        print(f"\n{color}[Круг {round_number}, шаг {step_index + 1}/6 — 1. ПОЛОЖЕНИЕ] {title}{reset}", flush=True)
+        print(f"  {direction} Удержи это положение несколько секунд.", flush=True)
+        print("  Когда положение установлено — нажми ПРОБЕЛ. Пока не вращай вокруг вертикали.", flush=True)
+    elif phase == "rotation":
+        print(f"\n{color}[Круг {round_number}, шаг {step_index + 1}/6 — 2. ОБОРОТ] {title}{reset}", flush=True)
+        print(
+            "  Сохраняй эту же сторону направленной в пол. Медленно поверни весь дрон "
+            "вокруг вертикальной оси на полный круг 360° — в любую сторону.", flush=True,
+        )
+        print("  Запомни деталь дрона, направленную в сторону: после круга она снова должна смотреть туда же. Затем нажми ПРОБЕЛ.", flush=True)
+    else:
+        raise ValueError(f"неизвестный этап подсказки: {phase}")
+    print("  Компас собирает данные непрерывно, в том числе во время ожидания. q — отмена.", flush=True)
+
+
+def advance_guide(step: int, round_number: int, phase: str, log: RunLog, progress: dict[str, Any] | None) -> tuple[int, int, str]:
+    """Фиксирует подтверждение и переводит подсказку к следующей фазе."""
+    title, _ = CALIBRATION_STEPS[step]
+    log.write("guided_phase_confirmed", round=round_number, step=step + 1, title=title, phase=phase)
+    if phase == "position":
+        return step, round_number, "rotation"
+    if phase != "rotation":
+        raise ValueError(f"неизвестный этап подсказки: {phase}")
+    step += 1
+    if step == len(CALIBRATION_STEPS):
+        log.write("guided_round_confirmed", round=round_number, completion_pct=progress["completion_pct"] if progress else None)
+        print(f"[Повороты] Круг {round_number} завершён. Если полётник ещё не выдал итог, начнём следующий круг.", flush=True)
+        return 0, round_number + 1, "position"
+    return step, round_number, "position"
 
 
 def print_all_calibration_steps() -> None:
@@ -458,9 +480,10 @@ def print_all_calibration_steps() -> None:
     for step_index, (title, direction) in enumerate(CALIBRATION_STEPS, start=1):
         print(f"  {step_index}/6 — {title}: {direction}", flush=True)
         print(
-            "     Держи эту сторону к полу и оберни дрон вокруг вертикальной оси на 360° в любую сторону.",
+            "     Установи положение, удержи несколько секунд, затем сделай полный круг 360° вокруг вертикали.",
             flush=True,
         )
+    print("  Полётник собирает данные непрерывно, включая установку положения и паузы.", flush=True)
 
 
 def find_port(explicit_port: str | None) -> str:
@@ -602,6 +625,7 @@ def run_calibration(args: argparse.Namespace) -> int:
         guide_interactive = False
         guide_step = 0
         guide_round = 1
+        guide_phase = "position"
         guide_deadline: float | None = None
         guide_input: queue.Queue[str | None] = queue.Queue()
 
@@ -635,6 +659,7 @@ def run_calibration(args: argparse.Namespace) -> int:
                                 "если смотреть от хвоста к носу.",
                                 flush=True,
                             )
+                            print("[Сбор данных] Калибровка активна непрерывно. Пробел меняет только подсказку; он не запускает и не останавливает измерения.", flush=True)
                             if sys.stdin.isatty():
                                 guide_interactive = True
                                 session.quiet_live = True
@@ -662,6 +687,7 @@ def run_calibration(args: argparse.Namespace) -> int:
                 reported_mask = sum(1 << compass_id for compass_id in session.reports)
                 if expected_mask and (reported_mask & expected_mask) == expected_mask:
                     final_report_received = True
+                    print("\n[СТОП] Полётник завершил калибровку. Больше не вращай дрон; можно поставить его на стол.", flush=True)
                     reports = [
                         report
                         for compass_id, report in sorted(session.reports.items())
@@ -709,39 +735,14 @@ def run_calibration(args: argparse.Namespace) -> int:
                         flush=True,
                     )
                 elif input_received and answer == "space":
-                    title, _ = CALIBRATION_STEPS[guide_step]
-                    log.write(
-                        "guided_step_confirmed",
-                        round=guide_round,
-                        step=guide_step + 1,
-                        title=title,
+                    guide_step, guide_round, guide_phase = advance_guide(
+                        guide_step, guide_round, guide_phase, log, progress
                     )
-                    guide_step += 1
-                    if guide_step < len(CALIBRATION_STEPS):
-                        print_calibration_step(guide_step, guide_round)
-                        guide_deadline = now + GUIDE_STEP_TIMEOUT
-                    else:
-                        log.write(
-                            "guided_round_confirmed",
-                            round=guide_round,
-                            completion_pct=(
-                                progress["completion_pct"] if progress else None
-                            ),
-                        )
-                        print(
-                            f"[Повороты] Круг {guide_round} из шести положений завершён. "
-                            "Если итогового отчёта ещё нет, продолжаем следующий круг; "
-                            "не останавливайся по одной только цифре процентов.",
-                            flush=True,
-                        )
-                        guide_round += 1
-                        guide_step = 0
-                        print_calibration_step(guide_step, guide_round)
-                        guide_deadline = now + GUIDE_STEP_TIMEOUT
+                    print_calibration_step(guide_step, guide_round, guide_phase)
+                    guide_deadline = now + GUIDE_STEP_TIMEOUT
                 elif input_received and answer:
                     print(
-                        "[Подсказки] После полного оборота нажми ПРОБЕЛ; "
-                        "для отмены нажми q.",
+                        "[Подсказки] Подтверди текущий этап пробелом; для отмены нажми q.",
                         flush=True,
                     )
 

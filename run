@@ -48,6 +48,8 @@ run_logged() {
     local rc=${PIPESTATUS[0]}
     if [[ ${rc} -eq 0 ]]; then
         echo -e "${GREEN}[ГОТОВО] Команда завершилась успешно (код 0). Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
+    elif [[ ${rc} -eq 130 && "$1" == "action_fc_mag_record" ]]; then
+        echo -e "${YELLOW}[ОСТАНОВЛЕНО] Запись прервана оператором. Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
     else
         echo -e "${RED}[ОШИБКА] Команда завершилась с кодом ${rc}. Лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
     fi
@@ -109,6 +111,8 @@ show_help() {
     echo "  ./run links [--sudo|--orange-only] — Архив подключений и ключей"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
     echo "  ./run fc-magcal --start [--port ПУТЬ] — Стендовая калибровка компаса с автоотменой"
+    echo "  ./run fc-mag-record [--port ПУТЬ] — Запись компаса по шести положениям, таймер 15 секунд"
+    echo "  ./run fc-accelcal --start [--port ПУТЬ] — Калибровка акселерометра по положениям"
     echo "  ./run fc-dfu        — Перевести текущую TBF81 в системный DFU командой Betaflight"
     echo "  ./run fc-backup     — Дважды считать и сверить Flash TBF81 (только чтение)"
     echo "  ./run fc-build-tbf81 — Собрать ArduCopter для TBF81_GENERIC_F4UNI"
@@ -492,6 +496,37 @@ action_opi_wifi_dns() {
 }
 
 # Запускает стендовую калибровку компаса через один непрерывный MAVLink-сеанс.
+action_fc_accelcal() {
+    local candidate python_bin=""
+    for candidate in "${HOME}/venv-ardupilot/bin/python3" "${PROJECT_DIR}/.venv/bin/python3" "$(command -v python3 2>/dev/null || true)"; do
+        if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" -c 'import pymavlink, serial' >/dev/null 2>&1; then
+            python_bin="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$python_bin" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден Python с pymavlink и pyserial${RESET}" >&2
+        return 1
+    fi
+    MAVLINK20=1 "$python_bin" -B -u "${PROJECT_DIR}/fc/accelcal.py" "$@"
+}
+
+# Записывает показания компаса с пошаговым таймером без запуска калибровки.
+action_fc_mag_record() {
+    local candidate python_bin=""
+    for candidate in "${HOME}/venv-ardupilot/bin/python3" "${PROJECT_DIR}/.venv/bin/python3" "$(command -v python3 2>/dev/null || true)"; do
+        if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" -c 'import pymavlink, serial' >/dev/null 2>&1; then
+            python_bin="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$python_bin" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден Python с pymavlink и pyserial${RESET}" >&2
+        return 1
+    fi
+    MAVLINK20=1 "$python_bin" -B -u "${PROJECT_DIR}/fc/mag_record.py" "$@"
+}
+
 action_fc_magcal() {
     local mode="${1:-}" candidate python_bin=""
     local -a candidates=()
@@ -677,6 +712,12 @@ case "${ACTION}" in
         ;;
     fc-magcal)
         run_logged action_fc_magcal "$@"
+        ;;
+    fc-mag-record)
+        run_logged action_fc_mag_record "$@"
+        ;;
+    fc-accelcal)
+        run_logged action_fc_accelcal "$@"
         ;;
     fc-dfu)
         run_logged python3 -B -u "${PROJECT_DIR}/fc/enter_tbf81_dfu.py" "$@"
