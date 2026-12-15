@@ -1,0 +1,66 @@
+diff --git a/libraries/GCS_MAVLink/GCS_DeviceOp.cpp b/libraries/GCS_MAVLink/GCS_DeviceOp.cpp
+index 3c7c913..ec066aa 100644
+--- a/libraries/GCS_MAVLink/GCS_DeviceOp.cpp
++++ b/libraries/GCS_MAVLink/GCS_DeviceOp.cpp
+@@ -23,6 +23,9 @@
+ #include <AP_HAL/AP_HAL.h>
+ #include <AP_HAL/Device.h>
+ #include <AP_HAL/I2CDevice.h>
++#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && defined(STM32F4)
++#include <hal.h>
++#endif
+ #include "GCS.h"
+ #include <stdio.h>
+ 
+@@ -40,6 +43,13 @@ void GCS_MAVLINK::handle_device_op_read(const mavlink_message_t &msg)
+     uint8_t data[sizeof(mavlink_device_op_read_reply_t::data)] {};
+     bool ret = false;
+     uint8_t regstart = packet.regstart;
++#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && defined(STM32F4)
++    // Только снимок входного регистра и флагов; режимы линий не меняем.
++    uint32_t i2c1_before = 0;
++    uint32_t i2c1_input = 0;
++    uint32_t i2c1_errors = 0;
++    bool i2c1_sample_valid = false;
++#endif
+ 
+     if (packet.bustype == DEVICE_OP_BUSTYPE_I2C) {
+         dev = hal.i2c_mgr->get_device_ptr(packet.bus, packet.address);
+@@ -61,6 +71,12 @@ void GCS_MAVLINK::handle_device_op_read(const mavlink_message_t &msg)
+         retcode = 3;
+         goto fail;        
+     }
++#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && defined(STM32F4)
++    if (packet.bustype == DEVICE_OP_BUSTYPE_I2C && packet.bus == 0) {
++        // Логические уровни перед транзакцией, без изменения конфигурации выводов.
++        i2c1_before = GPIOB->IDR;
++    }
++#endif
+     if (regstart == 0xff) {
+         // assume raw transfer, non-register interface
+         ret = dev->transfer_bank(packet.bank, nullptr, 0, data, packet.count);
+@@ -69,8 +85,24 @@ void GCS_MAVLINK::handle_device_op_read(const mavlink_message_t &msg)
+     } else {
+         ret = dev->read_bank_registers(packet.bank, packet.regstart, data, packet.count);
+     }
++#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && defined(STM32F4)
++    if (!ret && packet.bustype == DEVICE_OP_BUSTYPE_I2C && packet.bus == 0) {
++        // Снимаем уровни до освобождения шины; физическое напряжение не измеряется.
++        i2c1_input = GPIOB->IDR;
++        i2c1_errors = I2CD1.errors;
++        i2c1_sample_valid = true;
++    }
++#endif
+     dev->get_semaphore()->give();
+     if (!ret) {
++#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && defined(STM32F4)
++        if (i2c1_sample_valid) {
++            send_text(MAV_SEVERITY_INFO, "I2C SDA/SCL=%u%u>%u%u ERR=%lx",
++                      unsigned((i2c1_before >> 9) & 1U), unsigned((i2c1_before >> 8) & 1U),
++                      unsigned((i2c1_input >> 9) & 1U), unsigned((i2c1_input >> 8) & 1U),
++                      static_cast<unsigned long>(i2c1_errors));
++        }
++#endif
+         retcode = 4;
+         goto fail;
+     }
