@@ -110,6 +110,15 @@ show_help() {
     echo "  ./run opi-kiosk-on   — Восстановить запуск CASE из сохранённой копии"
     echo "  ./run links [--sudo|--orange-only] — Архив подключений и ключей"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
+    echo "  ./run pilot         — Стендовая проверка БК, датчиков и сигнал ESP32"
+    echo "  ./run preflight [--board [--after-motors]] — Стендовый тест на Orange"
+    echo "  ./run yaw-sim       — Проверка газа и поворотов только в локальном SITL"
+    echo "  ./run opi-heartbeat [--seconds N] — Ограниченный стендовый heartbeat БК"
+    echo "  ./run opi-motor [--execute --motor N] — Стенд: один мотор 5% на 3 с"
+    echo "  ./run opi-arm [--execute] — Стенд: диагностика или краткий ARM → DISARM"
+    echo "  ./run opi-yaw --no-battery — Стенд: выходы газа и рыскания без аккумулятора"
+    echo "  ./run opi-arm-restore СНИМОК — Вернуть прежний профиль полётника"
+    echo "  ./run fc-link [--guard] [--port ПУТЬ] [--baud СКОРОСТЬ] — Проверка связи MAVLink"
     echo "  ./run fc-magcal --start [--port ПУТЬ] — Стендовая калибровка компаса с автоотменой"
     echo "  ./run fc-mag-record [--port ПУТЬ] — Запись компаса по шести положениям, таймер 15 секунд"
     echo "  ./run fc-accelcal --start [--port ПУТЬ] — Калибровка акселерометра по положениям"
@@ -495,7 +504,47 @@ action_opi_wifi_dns() {
         "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"opi_dns.py\", \"exec\"))' $mode"
 }
 
-# Запускает стендовую калибровку компаса через один непрерывный MAVLink-сеанс.
+# Проверяет команды газа и рыскания в локальном программном полётнике.
+action_yaw_sim() {
+    local candidate python_bin=""
+    for candidate in "${PROJECT_DIR}/.venv/bin/python3" "${HOME}/venv-ardupilot/bin/python3" "$(command -v python3 2>/dev/null || true)"; do
+        if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" -c 'import pymavlink, serial' >/dev/null 2>&1; then
+            python_bin="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$python_bin" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден Python с pymavlink и pyserial${RESET}" >&2
+        return 1
+    fi
+    "$python_bin" -B -u "${PROJECT_DIR}/onboard/yaw_sim.py" "$@"
+}
+
+# Проверяет телеметрию по USB или заданному порту; на Orange Pi включает термозащиту.
+action_fc_link() {
+    local guard=0 candidate python_bin=""
+    if [[ "${1:-}" == "--guard" ]]; then
+        guard=1
+        shift
+    fi
+    for candidate in "${PROJECT_DIR}/.venv/bin/python3" "${PROJECT_DIR}/tmp/venv/bin/python3" "${HOME}/venv-ardupilot/bin/python3" "$(command -v python3 2>/dev/null || true)" /usr/bin/python3; do
+        if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" -c 'import pymavlink, serial' >/dev/null 2>&1; then
+            python_bin="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$python_bin" ]]; then
+        echo -e "${RED}[ОШИБКА] Не найден Python с pymavlink и pyserial${RESET}" >&2
+        return 1
+    fi
+    if (( guard )); then
+        "$python_bin" -B -u "${PROJECT_DIR}/onboard/guard.py" -- "$python_bin" -B -u "${PROJECT_DIR}/onboard/link.py" "$@"
+    else
+        "$python_bin" -B -u "${PROJECT_DIR}/onboard/link.py" "$@"
+    fi
+}
+
+# Запускает стендовую калибровку акселерометра через MAVLink.
 action_fc_accelcal() {
     local candidate python_bin=""
     for candidate in "${HOME}/venv-ardupilot/bin/python3" "${PROJECT_DIR}/.venv/bin/python3" "$(command -v python3 2>/dev/null || true)"; do
@@ -710,6 +759,35 @@ case "${ACTION}" in
     status)
         run_logged action_status
         ;;
+    pilot)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/pilot.py"
+        ;;
+    preflight)
+        if [[ "${1:-}" == "--board" ]]; then
+            shift
+            run_logged python3 -B -u "${PROJECT_DIR}/onboard/preflight_remote.py" "$@"
+        else
+            run_logged python3 -B -u "${PROJECT_DIR}/onboard/preflight.py" "$@"
+        fi
+        ;;
+    yaw-sim)
+        run_logged action_yaw_sim "$@"
+        ;;
+    opi-heartbeat)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/heartbeat_start.py" "$@"
+        ;;
+    opi-motor)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/motor_start.py" "$@"
+        ;;
+    opi-arm)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/arm_start.py" "$@"
+        ;;
+    opi-yaw)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/yaw_start.py" "$@"
+        ;;
+    opi-arm-restore)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/arm_restore.py" "$@"
+        ;;
     fc-magcal)
         run_logged action_fc_magcal "$@"
         ;;
@@ -718,6 +796,9 @@ case "${ACTION}" in
         ;;
     fc-accelcal)
         run_logged action_fc_accelcal "$@"
+        ;;
+    fc-link)
+        run_logged action_fc_link "$@"
         ;;
     fc-dfu)
         run_logged python3 -B -u "${PROJECT_DIR}/fc/enter_tbf81_dfu.py" "$@"

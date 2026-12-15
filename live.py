@@ -2,11 +2,15 @@
 """Стендовый показ видеовхода и последнего совпадения с визуальной картой."""
 
 import argparse
+import base64
 from collections import deque
 import glob
+import json
+import math
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -41,6 +45,8 @@ READY_COLOR = (100, 235, 150)
 WARNING_COLOR = (255, 219, 69)
 ERROR_COLOR = (255, 100, 114)
 WAIT_COLOR = (190, 205, 215)
+FC_MAX_AGE_SECONDS = 10.0
+FC_POLL_INTERVAL = 5.0
 
 
 class EventLog:
@@ -61,6 +67,93 @@ class EventLog:
         """Вернуть независимую копию последних сообщений."""
         with self.lock:
             return list(self.lines)
+
+
+def orange_target():
+    """Взять адрес Orange из существующего алиаса, не меняя SSH-настройки."""
+    result = subprocess.run(['bash', '-ic', 'alias ssh_orange_pi5'], capture_output=True,
+                            text=True, timeout=5, check=True)
+    match = re.fullmatch(r"alias ssh_orange_pi5='ssh ([A-Za-z0-9._-]+@[A-Za-z0-9._-]+)'\s*", result.stdout)
+    if not match:
+        raise RuntimeError('не найден адрес Orange в ssh_orange_pi5')
+    return match.group(1)
+
+
+def fc_worker(shared, lock, stop, events):
+    """Коротко опрашивать Orange через SSH, освобождая канал между опросами."""
+    previous = None
+    while not stop.is_set():
+        started = time.monotonic()
+        process = None
+        try:
+            target = orange_target()
+            if stop.is_set():
+                break
+            payload = base64.b64encode((ROOT / 'onboard/fc_snapshot.py').read_bytes()).decode('ascii')
+            python = '/home/work/AI_Video_Map1/tmp/venv/bin/python3'
+            code = f'import base64; exec(compile(base64.b64decode({payload!r}), "fc_snapshot.py", "exec"))'
+            remote = shlex.join([python, '-B', '-u', '-c', code])
+            process = subprocess.Popen(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+                                        '-o', 'StrictHostKeyChecking=yes', target, remote],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + 14
+            while process.poll() is None and not stop.wait(0.1) and time.monotonic() < deadline:
+                pass
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            output, error = process.communicate()
+            if stop.is_set():
+                break
+            try:
+                value = json.loads(output.strip())
+            except ValueError:
+                value = {'ok': False, 'error': 'нет ответа БК'}
+            if not isinstance(value, dict) or not isinstance(value.get('ok'), bool):
+                value = {'ok': False, 'error': 'неверный ответ БК'}
+            if process.returncode != 0 and value.get('ok'):
+                value = {'ok': False, 'error': 'ошибка связи с БК'}
+            if value.get('ok') and (not isinstance(value.get('armed'), bool)
+                                    or not isinstance(value.get('temperature'), (int, float))
+                                    or not math.isfinite(value['temperature'])
+                                    or not -40 <= value['temperature'] < 70):
+                value = {'ok': False, 'error': 'неполный ответ БК'}
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            value = {'ok': False, 'error': str(error)}
+        value['started'] = started
+        state = (value.get('ok'), value.get('armed'), value.get('error'))
+        with lock:
+            shared['fc'] = value
+        if state != previous:
+            if value['ok']:
+                events.write('БК и полётник: связь есть, ' + ('ARM' if value['armed'] else 'DISARM'))
+            else:
+                events.write('БК или полётник: ' + value.get('error', 'нет связи'))
+        previous = state
+        stop.wait(FC_POLL_INTERVAL)
+
+
+def fc_indicator(value, now):
+    """Показать возраст опроса и скрыть устаревшие данные полётника."""
+    if value is None:
+        return 'БК: ожидаю связь', WAIT_COLOR, None
+    if not value.get('ok'):
+        return 'БК: ' + str(value.get('error', 'нет связи')), ERROR_COLOR, None
+    age = max(0.0, now - value['started'])
+    if age >= FC_MAX_AGE_SECONDS:
+        return f'БК: данные устарели ({age:.0f} с)', ERROR_COLOR, None
+    armed = 'ARM' if value['armed'] else 'DISARM'
+    color = WARNING_COLOR if value['armed'] or value['temperature'] >= 65 else WAIT_COLOR
+    attitude = value.get('attitude')
+    detail = None
+    if (isinstance(attitude, list) and len(attitude) == 3
+            and all(isinstance(x, (int, float)) and math.isfinite(x) for x in attitude)):
+        detail = f'Крен {attitude[0]:.1f}°  Тангаж {attitude[1]:.1f}°  Рыск. {attitude[2]:.1f}°'
+    return f'ПОЛЁТНИК: {armed} | БК {value["temperature"]:.1f}°C | {age:.0f} с', color, detail
 
 
 def device_path(value):
@@ -258,7 +351,7 @@ def draw_map(panel, nodes, selected, status_color):
         cv2.circle(panel, (int(x) + 25, int(y) + 70), 8 if node['id'] == selected else 3, color, -1)
 
 
-def draw_sidebar(nodes, selected, status, color, age, lines, fonts, paused_frame=None):
+def draw_sidebar(nodes, selected, status, color, age, lines, fonts, paused_frame=None, fc_state=None):
     """Нарисовать карту и последние строки консоли с русскими подписями."""
     panel = np.full((HEIGHT, WIDTH - VIDEO_WIDTH, 3), (23, 20, 17), dtype=np.uint8)
     draw_map(panel[:MAP_HEIGHT], nodes, selected, color)
@@ -275,6 +368,19 @@ def draw_sidebar(nodes, selected, status, color, age, lines, fonts, paused_frame
         state = status
     draw.text((20, MAP_HEIGHT - 41), state, font=regular, fill=color)
     draw.text((20, MAP_HEIGHT + 16), 'СОБЫТИЯ СИСТЕМЫ', font=bold, fill=(230, 235, 240))
+    top = MAP_HEIGHT + 54
+    if fc_state is not None:
+        fc_text, fc_color, fc_detail = fc_state
+        # Обрезаем длинную ошибку по ширине панели, полное сообщение есть в журнале.
+        while fc_text and draw.textlength(fc_text, font=regular) > panel.shape[1] - 40:
+            fc_text = fc_text[:-1]
+        draw.text((20, top), fc_text, font=regular, fill=fc_color)
+        top += 30
+        if fc_detail:
+            while fc_detail and draw.textlength(fc_detail, font=regular) > panel.shape[1] - 40:
+                fc_detail = fc_detail[:-1]
+            draw.text((20, top), fc_detail, font=regular, fill=WAIT_COLOR)
+            top += 27
     wrapped = []
     for line in lines:
         # Учитываем реальную ширину символов, чтобы строки не обрезались справа.
@@ -294,7 +400,6 @@ def draw_sidebar(nodes, selected, status, color, age, lines, fonts, paused_frame
                 current = current[split:]
         wrapped.append(current)
     line_height = 25
-    top = MAP_HEIGHT + 54
     max_lines = max(0, (HEIGHT - top - 12) // line_height)
     for index, line in enumerate(wrapped[-max_lines:]):
         draw.text((20, top + index * line_height), line, font=regular, fill=(190, 205, 215))
@@ -309,6 +414,7 @@ def main():
     parser.add_argument('--config', default=str(ROOT / 'config.yaml'))
     parser.add_argument('--seconds', type=float, default=0, help='Остановить тест через указанное время')
     parser.add_argument('--diagnostic-control', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--fc', action='store_true', help='Показывать полётник через Orange Pi по SSH')
     args = parser.parse_args()
     if not os.environ.get('DISPLAY'):
         raise RuntimeError('Для окна требуется графический сеанс X11')
@@ -327,7 +433,11 @@ def main():
     shared = {'frame': None, 'frame_id': 0, 'frame_time': 0.0, 'error': None,
               'picture_still': False, 'accept_results_after': 0.0,
               'playback': ('hold' if args.diagnostic_control else 'playing', None, 0.0),
-              'result': None, 'result_frame_time': 0.0}
+              'result': None, 'result_frame_time': 0.0, 'fc': None}
+    fc_thread = None
+    if args.fc:
+        fc_thread = threading.Thread(target=fc_worker, args=(shared, lock, stop, events), daemon=True)
+        fc_thread.start()
     if args.diagnostic_control:
         threading.Thread(target=read_playback, args=(shared, lock, stop), daemon=True).start()
     capture = threading.Thread(target=capture_worker, args=(path, shared, lock, stop, events), daemon=True)
@@ -356,6 +466,7 @@ def main():
                 picture_still = shared['picture_still']
                 accept_results_after = shared['accept_results_after']
                 mode, paused_frame, _ = shared['playback']
+                fc = shared['fc']
             video_ok = frame is not None and now - frame_time < CAPTURE_GAP_SECONDS and error is None
             image = np.zeros((HEIGHT, VIDEO_WIDTH, 3), dtype=np.uint8)
             if video_ok:
@@ -392,7 +503,8 @@ def main():
                 if mode == 'playing' and not picture_still:
                     events.write(f'Точка скрыта: {label.lower()}')
             if sidebar is None or now - sidebar_time >= 0.5 or state != previous_state:
-                sidebar = draw_sidebar(nav.nodes, selected, label, color, age, events.snapshot(), fonts, paused_frame)
+                indicator = fc_indicator(fc, now) if args.fc else None
+                sidebar = draw_sidebar(nav.nodes, selected, label, color, age, events.snapshot(), fonts, paused_frame, indicator)
                 sidebar_time = now
             previous_state = state
             cv2.imshow(TITLE, np.hstack((image, sidebar)))
@@ -408,6 +520,10 @@ def main():
         # Нативные библиотеки нельзя разрушать, пока их использует поток ИИ.
         capture.join(timeout=3)
         locator.join(timeout=20)
+        if fc_thread is not None:
+            fc_thread.join(timeout=9)
+            if fc_thread.is_alive():
+                print('[Стенд] Опрос БК не остановился вовремя.', file=sys.stderr, flush=True)
         if capture.is_alive() or locator.is_alive():
             print('[Стенд] Потоки не остановились вовремя; завершаю процесс.', file=sys.stderr, flush=True)
             os._exit(1)

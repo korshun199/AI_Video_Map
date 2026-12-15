@@ -144,7 +144,7 @@ class DiagnosticWindow:
         if self.viewer is None:
             try:
                 self.viewer = subprocess.Popen(
-                    [sys.executable, '-u', str(ROOT / 'live.py'), '--diagnostic-control'],
+                    [sys.executable, '-u', str(ROOT / 'live.py'), '--diagnostic-control', '--fc'],
                     cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, start_new_session=True,
                 )

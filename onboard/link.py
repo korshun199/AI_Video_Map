@@ -7,9 +7,8 @@ import sys
 import time
 
 def find_port() -> str:
-    """Найти единственный USB-порт нашей экспериментальной прошивки."""
-    candidates = sorted(Path("/dev/serial/by-id").glob(
-        "usb-ArduPilot_AIVM-HAKRCF405V2-Direct_*"))
+    """Найти единственный USB-порт ArduPilot, не выбирая плату наугад."""
+    candidates = sorted(Path("/dev/serial/by-id").glob("usb-ArduPilot*"))
     if len(candidates) != 1:
         raise RuntimeError(f"Ожидался один порт ArduPilot, найдено {len(candidates)}; "
                            "проверь USB или укажи --port")
@@ -30,10 +29,14 @@ def check_link(port: str, baud: int) -> int:
             print("Нет HEARTBEAT от полётника за 8 секунд", file=sys.stderr)
             return 2
         armed = bool(heartbeat.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-        print(f"HEARTBEAT: тип={heartbeat.type}, автопилот={heartbeat.autopilot}, "
-              f"armed={armed}")
+        print(f"HEARTBEAT: система={heartbeat.get_srcSystem()}, "
+              f"компонент={heartbeat.get_srcComponent()}, тип={heartbeat.type}, "
+              f"автопилот={heartbeat.autopilot}, armed={armed}")
         if heartbeat.autopilot != mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
             print("Это не ArduPilot; проверь подключённый порт", file=sys.stderr)
+            return 2
+        if armed:
+            print("Полётник вооружён: стендовая проверка остановлена", file=sys.stderr)
             return 2
 
         message_ids = {"ATTITUDE": 30, "RAW_IMU": 27, "SCALED_PRESSURE": 29}

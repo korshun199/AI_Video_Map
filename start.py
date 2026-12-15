@@ -115,7 +115,7 @@ def main():
             return 130
         if source.poll() is not None:
             raise RuntimeError(f'Видеоплеер MiniBook завершился: {source.returncode}')
-        cmd = [sys.executable, '-u', str(ROOT / 'live.py')]
+        cmd = [sys.executable, '-u', str(ROOT / 'live.py'), '--fc']
         if args.device:
             cmd += ['--device', args.device]
         if args.seconds > 0:
