@@ -1,6 +1,8 @@
 """Проверки удалённого просмотра бортового теста без реального запуска."""
 
 import io
+import hashlib
+import json
 from types import SimpleNamespace
 import unittest
 from contextlib import redirect_stdout
@@ -11,6 +13,61 @@ import preflight_remote as remote
 
 class RemoteTest(unittest.TestCase):
     """Проверить передачу наблюдения и обработку аварийного результата."""
+
+    def hashes(self):
+        """Вычислить настоящие хеши файлов бортовой программы."""
+        return {name: hashlib.sha256((remote.ROOT / 'onboard' / name).read_bytes()).hexdigest()
+                for name in remote.FILES}
+
+    def test_deploy_skips_copy_only_when_all_hashes_match(self):
+        """Полное совпадение не запускает SCP, но проверяет блокировку и все файлы."""
+        with patch.object(remote, 'ssh', return_value=json.dumps(self.hashes())) as ssh, \
+             patch.object(remote.subprocess, 'run') as copy, redirect_stdout(io.StringIO()):
+            remote.deploy('host')
+        ssh.assert_called_once()
+        copy.assert_not_called()
+        self.assertIn('board.lock', ' '.join(ssh.call_args.args[1]))
+        self.assertTrue(all(name in ssh.call_args.args[1] for name in remote.FILES))
+
+    def test_changed_or_missing_files_are_copied_and_rechecked(self):
+        """При отличии выполняется полное копирование и повторная сверка."""
+        expected = self.hashes()
+        changed = dict(expected)
+        changed[remote.FILES[0]] = None
+        result = SimpleNamespace(returncode=0, stderr='')
+        with patch.object(remote, 'ssh', side_effect=[json.dumps(changed), json.dumps(expected)]) as ssh, \
+             patch.object(remote.subprocess, 'run', return_value=result) as copy, \
+             redirect_stdout(io.StringIO()):
+            remote.deploy('host')
+        self.assertEqual(ssh.call_count, 2)
+        self.assertEqual(copy.call_args.args[0][0], 'scp')
+
+    def test_copy_is_rejected_if_readback_differs(self):
+        """Несовпадение после копирования не позволяет продолжить запуск."""
+        changed = self.hashes()
+        changed[remote.FILES[0]] = None
+        result = SimpleNamespace(returncode=0, stderr='')
+        with patch.object(remote, 'ssh', return_value=json.dumps(changed)), \
+             patch.object(remote.subprocess, 'run', return_value=result), \
+             redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                remote.deploy('host')
+
+    def test_busy_or_unreadable_board_never_copies(self):
+        """При занятой блокировке или ошибке чтения не запускать SCP."""
+        with patch.object(remote, 'ssh', side_effect=RuntimeError('занято')), \
+             patch.object(remote.subprocess, 'run') as copy:
+            with self.assertRaises(RuntimeError):
+                remote.deploy('host')
+        copy.assert_not_called()
+
+    def test_incomplete_remote_hash_list_never_copies(self):
+        """Повреждённый или неполный ответ не считается основанием для запуска."""
+        with patch.object(remote, 'ssh', return_value=json.dumps({remote.FILES[0]: None})), \
+             patch.object(remote.subprocess, 'run') as copy:
+            with self.assertRaises(RuntimeError):
+                remote.deploy('host')
+        copy.assert_not_called()
 
     def test_skip_motor_tests_is_sent_to_board(self):
         """Параметр пропуска доходит до бортового процесса через SSH."""

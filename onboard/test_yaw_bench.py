@@ -18,11 +18,44 @@ import yaw_start
 class YawBenchTest(unittest.TestCase):
     """Проверить ограниченный режим без настоящего полётника."""
 
-    def scenario(self, deny_arm=False, stuck_yaw=False, powered=False):
+    def test_powered_yaw_stays_outside_deadzone_and_within_limit(self):
+        """Поворот остаётся за мёртвой зоной и не превышает прежний предел."""
+        self.assertEqual(yaw_bench.powered_yaw_step(20, 25), 25)
+        self.assertEqual(yaw_bench.powered_yaw_step(0, 25), 25)
+        self.assertEqual(yaw_bench.powered_yaw_step(24, 25), 25)
+        with self.assertRaises(RuntimeError):
+            yaw_bench.powered_yaw_step(25, 25)
+        with self.assertRaises(RuntimeError):
+            yaw_bench.powered_yaw_step(-1, 25)
+
+    def test_headroom_uses_each_sample_and_each_motor(self):
+        """Пик, скрытый медианой, остаётся виден в запасе конкретного выхода."""
+        samples = [[1200, 1150, 1100, 1100], [1299, 1160, 1100, 1100],
+                   [1200, 1140, 1100, 1100]]
+        data = yaw_bench.output_headroom(samples, [1300] * 4)
+        self.assertEqual(data['peaks'], [1299, 1160, 1100, 1100])
+        self.assertEqual(data['headroom'], [1, 140, 200, 200])
+        self.assertEqual(data['samples'], 3)
+        with self.assertRaises(ValueError):
+            yaw_bench.output_headroom([], [1300] * 4)
+
+    def test_indicator_confirmation_is_logged_only_after_ack(self):
+        """Подтверждённый ответ ESP32 попадает в журнал, неверный отклоняется."""
+        with patch.object(yaw_bench.socket, 'socket') as factory, contextlib.redirect_stdout(io.StringIO()) as output:
+            sender = factory.return_value.__enter__.return_value
+            sender.recvfrom.return_value = (b'OK msg blue 1 3', ('192.168.11.1', 41414))
+            yaw_bench.signal('blue')
+            self.assertIn('ESP32 подтвердила сигнал blue', output.getvalue())
+            sender.recvfrom.return_value = (b'WRONG', ('192.168.11.1', 41414))
+            with self.assertRaises(RuntimeError):
+                yaw_bench.signal('blue')
+
+    def scenario(self, deny_arm=False, stuck_yaw=False, powered=False, stuck_rc=False):
         """Эмулировать телеметрию, калибровку и команды выходам."""
         master, slave = pty.openpty()
         stop = threading.Event()
         controls, commands, errors = [], [], []
+        control_times = []
         profile = {'FS_GCS_ENABLE': 5, 'FS_GCS_TIMEOUT': 5, 'FS_OPTIONS': 0,
                    'MAV_GCS_SYSID': 255, 'MAV_GCS_SYSID_HI': 0,
                    'FRAME_CLASS': 1, 'FRAME_TYPE': 12, 'RC_OPTIONS': 32, 'RC_OVERRIDE_TIME': 3,
@@ -43,6 +76,19 @@ class YawBenchTest(unittest.TestCase):
             """Подставить модель Orange для виртуального теста."""
             def read_bytes(self):
                 return b'Orange Pi 5\0'
+
+        class FakeGuard:
+            """В негативном тесте не посылать SIGKILL процессу тестов."""
+            def __init__(self, *args, **kwargs):
+                pass
+            def start(self):
+                pass
+            def beat(self):
+                pass
+            def finish(self):
+                pass
+            def abort(self):
+                pass
 
         sender = mav.MAVLink(Writer(), srcSystem=1, srcComponent=1)
         parser = mav.MAVLink(None)
@@ -72,6 +118,7 @@ class YawBenchTest(unittest.TestCase):
                         elif kind == 'RC_CHANNELS_OVERRIDE':
                             throttle, yaw = msg.chan3_raw, msg.chan4_raw
                             controls.append((throttle, yaw))
+                            control_times.append((time.monotonic(), throttle, yaw))
                         elif kind == 'COMMAND_LONG':
                             if msg.command == mav.MAV_CMD_REQUEST_MESSAGE and msg.param1 == 1:
                                 bit = 268435456
@@ -82,6 +129,10 @@ class YawBenchTest(unittest.TestCase):
                                 diff = -40 if stuck_yaw and yaw != 1500 else yaw - 1500
                                 base = 1100 + max(0, throttle - 1100)
                                 sender.servo_output_raw_send(0, 0, base-diff, base+diff, base+diff, base-diff, 0, 0, 0, 0)
+                            elif msg.command == mav.MAV_CMD_REQUEST_MESSAGE and msg.param1 == 65:
+                                observed_yaw = 1500 if stuck_rc else yaw
+                                sender.rc_channels_send(0, 8, 1500, 1500, throttle, observed_yaw,
+                                                        *([65535] * 14), 255)
                             elif msg.command == mav.MAV_CMD_COMPONENT_ARM_DISARM:
                                 commands.append((msg.param1, msg.param2))
                                 accepted = not (deny_arm and msg.param1 == 1)
@@ -104,13 +155,18 @@ class YawBenchTest(unittest.TestCase):
                  patch.object(yaw_bench, 'YAW_SECONDS', 1.8), \
                  patch.object(yaw_bench, 'signal_begin', return_value=(io.StringIO(), b'OK')), \
                  patch.object(yaw_bench, 'signal_finish'), \
+                 patch.object(yaw_bench, 'BenchGuard', FakeGuard if stuck_rc else yaw_bench.BenchGuard), \
                  patch.object(yaw_bench, 'signal') as signal, contextlib.redirect_stdout(output):
-                if deny_arm or stuck_yaw:
+                if deny_arm or stuck_yaw or stuck_rc:
                     with self.assertRaises(RuntimeError):
                         yaw_bench.run_test(powered=powered)
                 else:
                     self.assertEqual(yaw_bench.run_test(powered=powered), 0)
-                    self.assertEqual(signal.call_count, 6 if powered else 8)
+                    self.assertEqual(signal.call_count, 5 if powered else 8)
+                    if powered:
+                        high_times = [stamp for stamp, gas, _ in control_times if gas == 1131]
+                        self.assertGreater(len(high_times), 3)
+                        self.assertLess(high_times[-1] - high_times[0], 2.5)
             time.sleep(.2)
             self.assertFalse(errors, errors)
             return commands, controls, output.getvalue()
@@ -145,9 +201,21 @@ class YawBenchTest(unittest.TestCase):
         self.assertIn('[ЗАЩИТА] Сторожевой процесс запущен до ARM', output)
         self.assertIn((1.0, 0.0), commands)
         self.assertIn((0.0, 0.0), commands)
-        self.assertIn((1131, 1475), controls)
-        self.assertIn((1131, 1525), controls)
+        self.assertIn((1100, 1475), controls)
+        self.assertIn((1100, 1525), controls)
+        self.assertIn('[Стик] влево: RC4=1475', output)
+        self.assertIn('[Стик] вправо: RC4=1525', output)
+        self.assertIn('"stick_yaw_confirmed": true', output)
+        self.assertIn('"commanded_yaw_response": null', output)
         self.assertIn('"powered_bench": true', output)
+        self.assertIn('[ЗАПАС]', output)
+        self.assertIn('"headroom"', output)
+
+    def test_missing_stick_reaction_never_increases_throttle(self):
+        """Если RC-канал не меняется, газовый этап не выполняется."""
+        commands, controls, output = self.scenario(powered=True, stuck_rc=True)
+        self.assertIn('полётник не подтвердил команду стика RC4', output)
+        self.assertFalse(any(gas > 1100 and gas != 65535 for gas, _ in controls))
 
     def test_same_direction_does_not_count_as_yaw_response(self):
         """Одинаковая реакция в обе стороны не считается успешным поворотом."""

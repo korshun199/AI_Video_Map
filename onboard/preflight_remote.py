@@ -12,6 +12,7 @@ import time
 import uuid
 
 from pilot import orange_target
+import preflight_report
 
 ROOT = Path(__file__).resolve().parent.parent
 REMOTE = '/home/work/AI_Video_Map1'
@@ -34,19 +35,44 @@ def ssh(target, args, timeout=15):
 def deploy(target):
     """Передать только файлы стендовой программы и проверить их содержимое."""
     directory = BOARD_APP
-    # Запись файлов запрещена, пока предыдущий бортовой тест держит блокировку.
-    ssh(target, ['mkdir', '-p', directory, REMOTE + '/tmp/preflight'])
-    ssh(target, ['flock', '-n', REMOTE + '/tmp/preflight/board.lock', 'true'])
+    expected = {name: hashlib.sha256((ROOT / 'onboard' / name).read_bytes()).hexdigest()
+                for name in FILES}
+    # Одна SSH-сессия проверяет блокировку и содержимое уже установленной программы.
+    inspect = '''import fcntl,hashlib,json,os,sys
+folder,lock,*names=sys.argv[1:]
+os.makedirs(folder,exist_ok=True)
+os.makedirs(os.path.dirname(lock),exist_ok=True)
+with open(lock,'a') as guard:
+ fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ hashes={}
+ for name in names:
+  try:
+   with open(os.path.join(folder,name),'rb') as f: hashes[name]=hashlib.sha256(f.read()).hexdigest()
+  except FileNotFoundError: hashes[name]=None
+ print(json.dumps(hashes))'''
+
+    def installed_hashes():
+        """Прочитать контрольные суммы только при свободной блокировке теста."""
+        output = ssh(target, ['python3', '-c', inspect, directory,
+                              REMOTE + '/tmp/preflight/board.lock', *FILES], timeout=25)
+        try:
+            hashes = json.loads(output)
+        except ValueError as error:
+            raise RuntimeError('неполный ответ проверки файлов Orange') from error
+        if not isinstance(hashes, dict) or set(hashes) != set(FILES):
+            raise RuntimeError('неполный список файлов на Orange')
+        return hashes
+
+    if installed_hashes() == expected:
+        print('[БК] Бортовая программа уже совпадает; повторное копирование не требуется.', flush=True)
+        return
     command = ['scp', *SSH_OPTIONS, *(str(ROOT / 'onboard' / name) for name in FILES), target + ':' + directory + '/']
     result = subprocess.run(command, capture_output=True, text=True, timeout=90)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or 'ошибка копирования на Orange')
-    actual = ssh(target, ['sha256sum', *(directory + '/' + name for name in FILES)], timeout=25).splitlines()
-    if len(actual) != len(FILES):
-        raise RuntimeError('неполная проверка файлов на Orange')
-    for name, line in zip(FILES, actual):
-        digest = hashlib.sha256((ROOT / 'onboard' / name).read_bytes()).hexdigest()
-        if line.split()[0] != digest:
+    actual = installed_hashes()
+    for name, digest in expected.items():
+        if actual[name] != digest:
             raise RuntimeError('файл на Orange отличается: ' + name)
     print('[БК] Бортовая программа записана и сверена.', flush=True)
 
@@ -96,10 +122,12 @@ def watch(target, run_id):
     answered = set()
     startup_deadline = time.monotonic() + 30
     seen = False
+    log_parts = []
     while True:
         result = poll(target, run_id, offset)
         offset = result['offset']
         if result['text']:
+            log_parts.append(result['text'])
             print(result['text'], end='', flush=True)
         state = result.get('state')
         if isinstance(state, dict) and state.get('run_id') == run_id:
@@ -122,9 +150,12 @@ def watch(target, run_id):
                     offset = extra['offset']
                     tail += extra['text']
                     if extra['text']:
+                        log_parts.append(extra['text'])
                         print(extra['text'], end='', flush=True)
                 if 'Полётник подтвердил DISARM' not in tail:
                     print('[ЗАЩИТА] DISARM не подтверждён: отключи аккумулятор.', flush=True)
+            report = preflight_report.parse(''.join(log_parts))
+            preflight_report.render_pilot(report, result['rc'], run_id)
             return result['rc']
         if not seen and time.monotonic() > startup_deadline:
             raise RuntimeError('бортовой процесс не сообщил о запуске')
@@ -151,7 +182,9 @@ def main(argv=None):
             answer = input('Винты сняты, аккумулятор подключён, дрон закреплён и разъём доступен; наблюдаешь? Введи готово: ')
             if answer.strip().lower() != 'готово':
                 raise RuntimeError('нет подтверждения стендовых условий')
+            preparation_started = time.monotonic()
             deploy(target)
+            print(f'[Время] Подготовка файлов: {time.monotonic() - preparation_started:.1f} с.', flush=True)
             run_id = uuid.uuid4().hex
             launch(target, run_id, args.after_motors)
         return watch(target, run_id)

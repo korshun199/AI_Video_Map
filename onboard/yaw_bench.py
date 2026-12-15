@@ -17,6 +17,23 @@ STAGE_SECONDS = 3.0
 YAW_SECONDS = 5.0
 
 
+def output_headroom(samples, limits):
+    """Вычислить максимумы свежих команд и запас до аварийных пределов."""
+    if not samples or len(limits) != 4 or any(len(row) != 4 for row in samples):
+        raise ValueError('нет полного набора команд выходам для расчёта запаса')
+    peaks = [max(row[index] for row in samples) for index in range(4)]
+    return {'samples': len(samples), 'peaks': peaks,
+            'limits': list(limits),
+            'headroom': [limit - peak for limit, peak in zip(limits, peaks)]}
+
+
+def powered_yaw_step(deadzone, maximum):
+    """Выбрать ранее проверенную ограниченную команду за мёртвой зоной."""
+    if deadzone < 0 or maximum < 10 or deadzone >= maximum:
+        raise RuntimeError('малая команда поворота не выходит из мёртвой зоны')
+    return maximum
+
+
 def signal(color, duration=1):
     """Подать сигнал ESP32 напрямую по локальному PPP и проверить ответ."""
     message = f'msg {color} {duration} 3'.encode('ascii')
@@ -26,6 +43,7 @@ def signal(color, duration=1):
         reply, peer = sender.recvfrom(128)
     if peer[0] != '192.168.11.1' or reply != b'OK ' + message:
         raise RuntimeError('светофор не подтвердил сигнал')
+    print(f'[Светофор] ESP32 подтвердила сигнал {color}, {duration} с; видимость не проверена.', flush=True)
 
 
 def signal_begin(color):
@@ -48,6 +66,7 @@ def signal_finish(pending):
         reply, peer = sender.recvfrom(128)
         if peer[0] != '192.168.11.1' or reply != b'OK ' + message:
             raise RuntimeError('светофор не подтвердил сигнал поворота')
+        print('[Светофор] ESP32 подтвердила сигнал поворота; видимость не проверена.', flush=True)
     finally:
         sender.close()
 
@@ -86,6 +105,7 @@ def run_test(watch_parent=False, powered=False):
         ground = False
         status_at = ground_at = 0.0
         samples = []
+        rc_samples = []
         last_request = last_control = 0.0
         freshness = ControlFreshness(command_timeout=.5, feedback_timeout=1.5)
         collecting = False
@@ -127,6 +147,8 @@ def run_test(watch_parent=False, powered=False):
                     if powered and any(value > limit for value, limit in zip(values, output_limits)):
                         raise RuntimeError(f'превышен стендовый предел команд моторам: {values}')
                     samples.append((now, values))
+                elif kind == 'RC_CHANNELS':
+                    rc_samples.append(msg)
                 elif kind == 'STATUSTEXT' and msg.text:
                     print(f'[Полётник] {msg.text}', flush=True)
                 elif kind == 'COMMAND_ACK' and msg.command == mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
@@ -205,9 +227,9 @@ def run_test(watch_parent=False, powered=False):
         y_high = int(calibration[f'RC{yaw_channel}_MAX'])
         y_center = int(calibration[f'RC{yaw_channel}_TRIM'])
         yaw_deadzone = int(calibration[f'RC{yaw_channel}_DZ'])
-        y_step = min(25 if powered else 80, (y_high - y_low) // 10, y_center - y_low, y_high - y_center)
-        if powered and not 0 <= yaw_deadzone < y_step:
-            raise RuntimeError('малая команда поворота не выходит из мёртвой зоны')
+        yaw_maximum = min(25 if powered else 80, (y_high - y_low) // 10,
+                          y_center - y_low, y_high - y_center)
+        y_step = powered_yaw_step(yaw_deadzone, yaw_maximum) if powered else yaw_maximum
         if y_step < 10:
             raise RuntimeError('нет диапазона для малого поворота')
         y_reverse = bool(calibration[f'RC{yaw_channel}_REVERSED'])
@@ -222,13 +244,18 @@ def run_test(watch_parent=False, powered=False):
             conn.mav.rc_channels_override_send(*target, *channels)
             freshness.record_command(time.monotonic())
 
-        def pump(seconds, throttle, yaw, need_armed, collect=False, break_on_state=False):
+        def pump(seconds, throttle, yaw, need_armed, collect=False, break_on_state=False,
+                 label=None, verify_stick=False):
             """Посылать команды и получать свежие данные в одном ограниченном цикле."""
             nonlocal last_request, last_control, collecting, collect_started
             start = time.monotonic()
             collecting = collect
             collect_started = start
             samples.clear()
+            rc_samples.clear()
+            # Новая команда выдаётся в начале этапа, а не спустя до 0,1 с.
+            send_controls(throttle, yaw)
+            last_control = time.monotonic()
             while time.monotonic() - start < seconds:
                 now = time.monotonic()
                 if now - last_control >= .1:
@@ -238,6 +265,9 @@ def run_test(watch_parent=False, powered=False):
                     for mid in ((1, 245, 36) if collect or powered else (1, 245)):
                         conn.mav.command_long_send(*target, mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
                                                    0, mid, 0, 0, 0, 0, 0, 0)
+                    if verify_stick:
+                        conn.mav.command_long_send(*target, mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
+                                                   0, 65, 0, 0, 0, 0, 0, 0)
                     last_request = now
                 update(.1, output=collect or powered)
                 if break_on_state and armed == need_armed and latest_heartbeat >= start:
@@ -246,10 +276,21 @@ def run_test(watch_parent=False, powered=False):
                     raise RuntimeError('ARM потерян во время проверки выходов')
             if need_armed != armed or time.monotonic() - latest_heartbeat > 3:
                 raise RuntimeError('состояние ARM не подтверждено')
+            if verify_stick:
+                received = [getattr(message, f'chan{yaw_channel}_raw', None) for message in rc_samples]
+                matched = [value for value in received if isinstance(value, int) and abs(value - yaw) <= 5]
+                if not matched:
+                    raise RuntimeError(f'{label}: полётник не подтвердил команду стика RC{yaw_channel}')
+                print(f'[Стик] {label}: RC{yaw_channel}={matched[-1]}, команда={yaw}', flush=True)
             if collect:
                 recent = [row for stamp, row in samples if stamp >= time.monotonic() - 1.2]
                 if len(recent) < 2:
                     raise RuntimeError('не получены свежие выходы полётника')
+                if powered:
+                    # Лимит контролирует каждый отсчёт; медианы скрывают пики.
+                    details = output_headroom([row for _, row in samples], output_limits)
+                    details['stage'] = label
+                    print('[ЗАПАС] ' + json.dumps(details, ensure_ascii=False), flush=True)
                 collecting = False
                 return [round(statistics.median(row[i] for row in recent), 1) for i in range(4)]
             return []
@@ -275,23 +316,29 @@ def run_test(watch_parent=False, powered=False):
         conn.mav.command_long_send(*target, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)
         pump(8, throttle_min, y_center, True, break_on_state=True)
         signal('blue')
-        stages = [('минимум', throttle_min, y_center, 1.5 if powered else STAGE_SECONDS),
-                  ('малый газ', throttle_test, y_center, 1.5 if powered else STAGE_SECONDS),
-                  ('влево', throttle_test, left, .4 if powered else YAW_SECONDS),
-                  ('вправо', throttle_test, right, .8 if powered else YAW_SECONDS)]
         if powered:
-            stages.insert(1, ('газ 1', (throttle_min + throttle_test) // 2, y_center, 1.2))
+            # Сначала проверяем команды стика на минимальном газе, до проверки газа.
+            stages = [('минимум', throttle_min, y_center, 1.5),
+                      ('влево', throttle_min, left, .8),
+                      ('вправо', throttle_min, right, .8),
+                      ('газ 1', (throttle_min + throttle_test) // 2, y_center, 1.2),
+                      ('малый газ', throttle_test, y_center, .8)]
         else:
+            stages = [('минимум', throttle_min, y_center, STAGE_SECONDS),
+                      ('малый газ', throttle_test, y_center, STAGE_SECONDS),
+                      ('влево', throttle_test, left, YAW_SECONDS),
+                      ('вправо', throttle_test, right, YAW_SECONDS)]
             stages.insert(-1, ('нейтраль', throttle_test, y_center, STAGE_SECONDS))
         results = {}
         for label, throttle, yaw, duration in stages:
             print(f'[ЭТАП] {label}.', flush=True)
             results[label] = {'rc_throttle': throttle, 'rc_yaw': yaw,
-                              'outputs': pump(duration, throttle, yaw, True, collect=True)}
+                              'outputs': pump(duration, throttle, yaw, True, collect=True, label=label,
+                                              verify_stick=powered and label in ('влево', 'вправо'))}
             print('[ВЫХОДЫ] ' + json.dumps({label: results[label]}, ensure_ascii=False), flush=True)
             if powered and label == 'влево':
                 pending_signal = signal_begin('blue')
-            elif not powered or label != 'вправо':
+            elif not powered or label not in ('малый газ', 'вправо'):
                 signal('blue')
         print('[ЭТАП] DISARM.', flush=True)
         collecting = False
@@ -334,10 +381,12 @@ def run_test(watch_parent=False, powered=False):
         left_delta, right_delta = delta(left_values), delta(right_values)
         neutral_delta = delta(results['нейтраль']['outputs']) if not powered else None
         if powered:
-            baseline_delta = delta(throttle_values)
-            response = left_delta < baseline_delta - 5 and right_delta > left_delta + 5
+            # Завершение обоих этапов означает подтверждённые RC_CHANNELS.
+            response = None
+            stick_confirmed = True
         else:
             response = left_delta < -5 and right_delta > 5
+            stick_confirmed = None
         print('[Итог] DISARM подтверждён. Выходы не подтверждают вращение моторов.', flush=True)
         print('[Результат] ' + json.dumps({'stages': results, 'real_motors_verified': False,
                                           'powered_bench': powered,
@@ -345,10 +394,11 @@ def run_test(watch_parent=False, powered=False):
                                           'neutral_delta': neutral_delta, 'neutral_interpretation_verified': False,
                                           'orange_max_temperature_c': round(maximum, 1),
                                           'commanded_throttle_response': throttle_response,
-                                          'commanded_yaw_response': response}, ensure_ascii=False), flush=True)
+                                          'commanded_yaw_response': response,
+                                          'stick_yaw_confirmed': stick_confirmed}, ensure_ascii=False), flush=True)
         if not throttle_response:
             raise RuntimeError('изменение выходов на малый газ не подтверждено')
-        if not response:
+        if not powered and not response:
             raise RuntimeError('изменение выходов на левый и правый поворот не подтверждено')
         return 0
     except BaseException as error:

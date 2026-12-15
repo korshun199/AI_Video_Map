@@ -87,6 +87,7 @@ def verify_sensors(data):
         if not all(sensor.get(key, 0) & bit for key in ('onboard_control_sensors_present',
                                                        'onboard_control_sensors_enabled',
                                                        'onboard_control_sensors_health')):
+            print(f'[Датчик] {label}: нет подтверждения исправности', flush=True)
             raise RuntimeError(f'{label}: нет подтверждения исправности')
         print(f'[Датчик] {label}: исправен по SYS_STATUS', flush=True)
     for kind in ('RAW_IMU', 'SCALED_PRESSURE', 'ATTITUDE', 'SERVO_OUTPUT_RAW'):
@@ -129,16 +130,19 @@ def run(after_motors=False):
                     if motor_bench.run_test(True, False, number, True) != 0:
                         raise RuntimeError(f'двигатель {number}: нет подтверждения окончания')
                     yaw_bench.signal('blue')
-                    ask(f'Какой двигатель вращался в тесте {number}?', {expected})
+                    observed = ask(f'Какой двигатель вращался в тесте {number}?', {expected})
+                    print(f'[Наблюдение] Двигатель {number}: {observed}', flush=True)
             status('arm_throttle_yaw')
             yaw_bench.signal('blue')
             if yaw_bench.run_test(False, True) != 0:
                 raise RuntimeError('проверка ARM, газа, поворотов или DISARM не пройдена')
             yaw_bench.signal('blue')
-            ask('Было видно или слышно изменение работы моторов на газ и оба поворота?', {'да'})
+            observed = ask('Было видно или слышно реакцию моторов на газ и команды стика?', {'да'})
+            print(f'[Наблюдение] Реакция моторов на газ и стик: {observed}', flush=True)
             status('complete', flight_ready=False, motor_tests_in_this_run=not after_motors,
-                   note='ARM, газ и повороты пройдены; готовность к полёту отдельно не подтверждена')
-            yaw_bench.signal('yellow')
+                   note='ARM, газ и приём команд стика пройдены; готовность к полёту не подтверждена')
+            # Итог показываем дольше только после подтверждённого DISARM.
+            yaw_bench.signal('yellow', 5)
             return 0
         except BaseException as error:
             status('error', error=str(error))

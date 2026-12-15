@@ -45,6 +45,7 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([x[0] for x in stages],
                          ['motor', 'observation'] * 4 + ['yaw', 'observation'])
         self.assertIn(('yaw', False, True), stages)
+        self.assertEqual(events[-1], ('light', 'yellow', 5))
 
     def test_bad_sensor_never_starts_motor(self):
         """При ошибке датчика не посылать моторных команд."""
