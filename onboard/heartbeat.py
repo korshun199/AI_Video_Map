@@ -98,7 +98,11 @@ def verify_profile(values):
 
 def find_port():
     """Найти единственный USB-порт текущего TBF81 и отклонить занятый порт."""
-    ports = sorted(Path('/dev/serial/by-id').glob('usb-ArduPilot_AIVM-TBF81-QMC_*'))
+    directory = Path('/dev/serial/by-id')
+    # Допускаем рабочую прошивку и её вариант с аналоговым OSD.
+    ports = sorted(port for pattern in ('usb-ArduPilot_AIVM-TBF81-QMC_*',
+                                        'usb-ArduPilot_AIVM-TBF81-QMC-OSD_*')
+                   for port in directory.glob(pattern))
     if len(ports) != 1:
         raise RuntimeError(f'USB-портов TBF81-QMC найдено: {len(ports)}')
     try:

@@ -46,13 +46,20 @@ def ask(prompt, accepted):
     token = uuid.uuid4().hex
     status('waiting', token=token, prompt=prompt)
     deadline = time.monotonic() + 300
+    warned = False
     while time.monotonic() < deadline:
         temperature()
         try:
             data = json.loads(ANSWER.read_text(encoding='utf-8'))
         except FileNotFoundError:
             data = {}
-        except (json.JSONDecodeError, OSError) as error:
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            # Повреждённый старый ответ не относится к текущему запросу.
+            if not warned:
+                print('[Внимание] Старый ответ повреждён; жду новый ответ.', flush=True)
+                warned = True
+            data = {}
+        except OSError as error:
             raise RuntimeError(f'не удалось прочитать ответ: {error}') from error
         if data.get('token') == token:
             value = str(data.get('answer', '')).strip().lower()
