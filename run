@@ -128,6 +128,7 @@ show_help() {
     echo "  ./run fc-build-tbf81-uartdiag — Собрать локальную диагностику UART2 RX"
     echo "  ./run fc-flash-tbf81-uartdiag — Сохранить Flash и записать диагностику UART2 RX"
     echo "  ./run fc-flash-tbf81 — Стереть/записать TBF81 из ROM DFU и сверить readback"
+    echo "  ./run fc-flash-tbf81-qmc-osd [--execute] — Проверить или записать OSD-сборку без mass-erase"
     echo "  ./run help          — Показать эту справку"
     echo -e "${CYAN}Лог каждого запуска пишется в:${RESET} ${LOG_FILE}"
 }
@@ -817,6 +818,9 @@ case "${ACTION}" in
         ;;
     fc-flash-tbf81)
         run_logged python3 -B -u "${PROJECT_DIR}/fc/flash_tbf81.py" "$@"
+        ;;
+    fc-flash-tbf81-qmc-osd)
+        run_logged python3 -B -u "${PROJECT_DIR}/fc/flash_tbf81_qmc_osd.py" "$@"
         ;;
     help|-h|--help)
         run_logged show_help
