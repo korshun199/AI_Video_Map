@@ -1,0 +1,52 @@
+{
+  "format": "ai_video_map_local_mission_v1",
+  "id": "auto_takeoff_forward_7m_turn_180_land",
+  "status": "draft_not_executable",
+  "activation": {
+    "takeoff": "automatic_after_pilot_arm_and_switch",
+    "automatic_enable": "pilot_switch",
+    "manual_override": "pilot_has_priority",
+    "local_origin": "capture_at_automatic_enable",
+    "forward_reference": "aircraft_heading_at_automatic_enable"
+  },
+  "steps": [
+    {
+      "action": "takeoff",
+      "target_height_m": 5.0
+    },
+    {
+      "action": "translate",
+      "frame": "heading_at_automatic_enable",
+      "forward_m": 7.0,
+      "right_m": 0.0
+    },
+    {
+      "action": "yaw_relative",
+      "degrees": 180,
+      "direction": "either"
+    },
+    {
+      "action": "land",
+      "target": "end_of_7m_translation"
+    }
+  ],
+  "motion_limits": {
+    "speed_m_s": null,
+    "altitude_policy": "maintain_5m_target_pending_sensor_validation",
+    "turn_rate_deg_s": null
+  },
+  "navigation": {
+    "required_source": "onboard_visual_odometry_or_slam",
+    "required_mavlink_message": "ODOMETRY",
+    "minimum_update_rate_hz": 4,
+    "position_validity_required_before_automatic_enable": true
+  },
+  "execution_blockers": [
+    "Orange Pi camera frames and mounting orientation are not verified",
+    "visual odometry and metric scale are not implemented or validated",
+    "current flight-controller firmware has external-navigation EKF input disabled",
+    "pilot override priority has only been checked in isolated SITL while disarmed",
+    "battery monitoring and landing behavior are not verified for the current airframe",
+    "speed, turn rate, and landing acceptance limits are not agreed"
+  ]
+}

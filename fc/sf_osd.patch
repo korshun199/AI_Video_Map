@@ -1,0 +1,95 @@
+--- a/libraries/AP_OSD/AP_OSD.h
++++ b/libraries/AP_OSD/AP_OSD.h
+@@ -540,6 +540,12 @@
+         return _singleton;
+     }
+ 
++#if OSD_ENABLED
++    // Экспериментальная индикация: состояние присылает бортовая программа.
++    void masha_note_running(bool running);
++    bool masha_running_fresh();
++#endif
++
+     // init - perform required initialisation
+     void init();
+ 
+@@ -721,6 +727,12 @@
+     static AP_OSD *_singleton;
+     // multi-thread access support
+     HAL_Semaphore _sem;
++#if OSD_ENABLED
++    HAL_Semaphore _masha_sem;
++    uint32_t _masha_run_ms = 0;
++    bool _masha_run_seen = false;
++    bool _masha_running = false;
++#endif
+ };
+ 
+ namespace AP
+--- a/libraries/AP_OSD/AP_OSD.cpp
++++ b/libraries/AP_OSD/AP_OSD.cpp
+@@ -389,6 +389,21 @@
+ }
+ 
+ #if OSD_ENABLED
++// Храним только свежую индикацию; эти данные не управляют полётом.
++void AP_OSD::masha_note_running(bool running)
++{
++    WITH_SEMAPHORE(_masha_sem);
++    _masha_run_seen = true;
++    _masha_running = running;
++    _masha_run_ms = AP_HAL::millis();
++}
++
++bool AP_OSD::masha_running_fresh()
++{
++    WITH_SEMAPHORE(_masha_sem);
++    return _masha_run_seen && _masha_running && AP_HAL::millis() - _masha_run_ms < 1500U;
++}
++
+ void AP_OSD::osd_thread()
+ {
+     // initialize thread specific code once
+--- a/libraries/AP_OSD/AP_OSD_Screen.cpp
++++ b/libraries/AP_OSD/AP_OSD_Screen.cpp
+@@ -1584,7 +1584,15 @@
+         arm = SYMBOL(SYM_DISARMED);
+     }
+     if (notify) {
+-        backend->write(x, y, false, "%s%c", notify->get_flight_mode_str(), arm);
++        // А появляется лишь при свежем сообщении БК, ARM, GUIDED и SF АВТО.
++        // Читаем выбранный канал режима: низкий диапазон означает SF АВТО.
++        const int8_t sf_number = rc().flight_mode_channel_number();
++        const RC_Channel *sf = sf_number > 0 ? rc().channel(sf_number - 1) : nullptr;
++        const uint16_t sf_pwm = sf != nullptr ? sf->get_radio_in() : 0;
++        const bool active = osd->masha_running_fresh() && AP_Notify::flags.armed &&
++                            strcmp(notify->get_flight_mode_str(), "GUID") == 0 &&
++                            rc().has_valid_input() && sf_pwm > 800 && sf_pwm < 1231;
++        backend->write(x, y, false, "%s%c%s", notify->get_flight_mode_str(), arm, active ? " A" : "");
+     }
+ }
+ 
+--- a/libraries/GCS_MAVLink/GCS_Common.cpp
++++ b/libraries/GCS_MAVLink/GCS_Common.cpp
+@@ -3878,6 +3878,21 @@
+  */
+ void GCS_MAVLINK::handle_named_value(const mavlink_message_t &msg) const
+ {
++#if OSD_ENABLED
++    // В экспериментальной сборке индикатор принимает только GCS SYSID и
++    // component ID бортового компьютера. Команда не меняет режимы и тягу.
++    if (gcs().sysid_is_gcs(msg.sysid) && msg.compid == MAV_COMP_ID_ONBOARD_COMPUTER) {
++        mavlink_named_value_float_t status;
++        mavlink_msg_named_value_float_decode(&msg, &status);
++        if (strncmp(status.name, "MSHARUN", sizeof(status.name)) == 0 &&
++            (status.value == 0.0f || status.value == 1.0f)) {
++            AP_OSD *display = AP::osd();
++            if (display != nullptr) {
++                display->masha_note_running(status.value == 1.0f);
++            }
++        }
++    }
++#endif
+ #if HAL_LOGGING_ENABLED
+     auto *logger = AP_Logger::get_singleton();
+     if (logger == nullptr) {
