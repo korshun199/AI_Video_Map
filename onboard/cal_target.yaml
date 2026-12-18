@@ -1,0 +1,6 @@
+target_type: 'checkerboard'
+targetCols: 6
+targetRows: 5
+# Измерение владельца: ширина 148 мм на 7 клеток, высота 127 мм на 6.
+rowSpacingMeters: 0.021166667
+colSpacingMeters: 0.021142857

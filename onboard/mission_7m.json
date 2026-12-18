@@ -42,7 +42,7 @@
     "position_validity_required_before_automatic_enable": true
   },
   "execution_blockers": [
-    "Orange Pi camera frames and mounting orientation are not verified",
+    "Logitech Brio 90 stream is verified on Orange Pi at 640x480, but rigid mounting, camera calibration, motion tracking and metric visual odometry are not verified",
     "visual odometry and metric scale are not implemented or validated",
     "current flight-controller firmware has external-navigation EKF input disabled",
     "pilot override priority has only been checked in isolated SITL while disarmed",

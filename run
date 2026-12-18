@@ -109,11 +109,17 @@ show_help() {
     echo "  ./run opi-kiosk-off  — Остановить CASE и отключить её автозапуск (sudo на Orange Pi)"
     echo "  ./run opi-kiosk-on   — Восстановить запуск CASE из сохранённой копии"
     echo "  ./run links [--sudo|--orange-only] — Архив подключений и ключей"
+    echo "  ./run sync-vault    — Копия проекта на SecureVault с прогрессом"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
     echo "  ./run pilot         — Стендовая проверка БК, датчиков и сигнал ESP32"
     echo "  ./run preflight [--board [--after-motors]] — Стендовый тест на Orange"
     echo "  ./run yaw-sim       — Проверка газа и поворотов только в локальном SITL"
     echo "  ./run handoff-sim   — Проверка перехвата пилотом только в локальном SITL"
+    echo "  ./run sf-nogps-sim  — Проверить переход в Guided без позиции только в SITL"
+    echo "  ./run camflow [--seconds 5..15] — Оценить оптический сдвиг USB-камеры; без управления"
+    echo "  ./run cam-preview   — Показать камеру Orange Pi на ноутбуке (Q — выход)"
+    echo "  ./run cam-cal       — Съёмка ракурсов мишени: пробел — кадр, Q — выход"
+    echo "  ./run cam-voice     — Съёмка мишени по командам Маши"
     echo "  ./run opi-heartbeat [--seconds N] — Ограниченный стендовый heartbeat БК"
     echo "  ./run opi-motor [--execute --motor N] — Стенд: один мотор 5% на 3 с"
     echo "  ./run opi-arm [--execute] — Стенд: диагностика или краткий ARM → DISARM"
@@ -767,6 +773,9 @@ case "${ACTION}" in
     links)
         run_logged python3 -B -u "${PROJECT_DIR}/links.py" "$@"
         ;;
+    sync-vault)
+        run_logged python3 -B -u "${PROJECT_DIR}/sync_vault.py" "$@"
+        ;;
     status)
         run_logged action_status
         ;;
@@ -786,6 +795,21 @@ case "${ACTION}" in
         ;;
     handoff-sim)
         run_logged action_handoff_sim "$@"
+        ;;
+    sf-nogps-sim)
+        run_logged action_sitl_python sf_nogps_sim.py "$@"
+        ;;
+    camflow)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/camflow.py" "$@"
+        ;;
+    cam-preview)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/cam_preview.py" "$@"
+        ;;
+    cam-cal)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/cam_cal_capture.py" "$@"
+        ;;
+    cam-voice)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/cam_voice.py" "$@"
         ;;
     opi-heartbeat)
         run_logged python3 -B -u "${PROJECT_DIR}/onboard/heartbeat_start.py" "$@"
