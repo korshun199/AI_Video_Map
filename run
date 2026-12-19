@@ -92,6 +92,8 @@ show_help() {
     echo "  ./run msg <цвет> <секунды> <раз/с> — Длительное сообщение светодиодом ESP32"
     echo "  ./run esp-led-update — Записать версию ESP32 с цветовым индикатором по USB"
     echo "  ./run opi-init      — Создать каталог проекта на Orange Pi 5 через sudo"
+    echo "  ./run opi-local-bootstrap — Восстановить SSH и PPP через ESP32 с консоли Orange Pi"
+    echo "  ./run opi-restore-card [--check] — Восстановить Debian и проект на новой SD-карте"
     echo "  ./run opi-ufi-info  — Диагностика модема на Orange Pi через sudo"
     echo "  ./run opi-esp-info  — Чтение типа ESP32 и Flash с временным перезапуском"
     echo "  ./run opi-esp-update — Запись приложения ESP32 и запуск PPP на 115200 бод"
@@ -104,6 +106,9 @@ show_help() {
     echo "  ./run opi-wifi-fix-rollback — Вернуть PPP-файл до исправления"
     echo "  ./run opi-wifi-diag — Read-only диагностика PPP и UART на Orange Pi"
     echo "  ./run opi-uart-check — Проверка стартового UART ESP32 с восстановлением PPP"
+    echo "  ./run uart-on       — Сохранить boot-настройку, включить UART4 и перезапустить Orange"
+    echo "  ./run uart-off      — Вернуть boot-настройку до UART4 и перезапустить Orange"
+    echo "  ./run uart-card     — Восстановить boot-настройку на смонтированной SD Orange"
     echo "  ./run opi-ppp-trace — Временный подробный журнал PPP"
     echo "  ./run opi-wifi-rollback — Откатить boot-конфиг и PPP-настройку Orange Pi"
     echo "  ./run opi-kiosk-off  — Остановить CASE и отключить её автозапуск (sudo на Orange Pi)"
@@ -112,6 +117,8 @@ show_help() {
     echo "  ./run sync-vault    — Копия проекта на SecureVault с прогрессом"
     echo "  ./run status        — Проверка карт, окружения и последнего лога"
     echo "  ./run pilot         — Стендовая проверка БК, датчиков и сигнал ESP32"
+    echo "  ./run check [--resume НОМЕР] — Единый быстрый стендовый тест на Orange"
+    echo "  ./run check-uart [--probe|--resume НОМЕР] — Отдельный стендовый тест по UART"
     echo "  ./run preflight [--board [--after-motors]] — Стендовый тест на Orange"
     echo "  ./run yaw-sim       — Проверка газа и поворотов только в локальном SITL"
     echo "  ./run handoff-sim   — Проверка перехвата пилотом только в локальном SITL"
@@ -120,6 +127,7 @@ show_help() {
     echo "  ./run cam-preview   — Показать камеру Orange Pi на ноутбуке (Q — выход)"
     echo "  ./run cam-cal       — Съёмка ракурсов мишени: пробел — кадр, Q — выход"
     echo "  ./run cam-voice     — Съёмка мишени по командам Маши"
+    echo "  ./run imu-guided    — Пошаговая запись камеры и IMU на Orange Pi"
     echo "  ./run opi-heartbeat [--seconds N] — Ограниченный стендовый heartbeat БК"
     echo "  ./run opi-motor [--execute --motor N] — Стенд: один мотор 5% на 3 с"
     echo "  ./run opi-arm [--execute] — Стенд: диагностика или краткий ARM → DISARM"
@@ -257,6 +265,15 @@ action_capture() {
 # Находит SSH-адрес Orange Pi по проверенному алиасу из ~/.bashrc.
 orange_ssh_target() {
     local alias_text target
+    if [[ -n "${ORANGE_SSH_TARGET:-}" ]]; then
+        target="${ORANGE_SSH_TARGET}"
+        if [[ ! "${target}" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
+            echo -e "${RED}[ОШИБКА] ORANGE_SSH_TARGET имеет неверный формат${RESET}" >&2
+            return 1
+        fi
+        printf '%s\n' "${target}"
+        return 0
+    fi
     alias_text="$(bash -ic 'alias ssh_orange_pi5' 2>/dev/null)" || return 1
     target="${alias_text#*ssh }"
     target="${target%\'}"
@@ -467,6 +484,62 @@ action_opi_uart_check() {
     local target
     target="$(orange_ssh_target)" || return 1
     python3 -B -u "${PROJECT_DIR}/onboard/uart_check.py" "${target}"
+}
+
+# Отдельно включает UART4 или возвращает сохранённый boot-файл Orange.
+action_opi_uart_switch() {
+    local mode="$1" target model payload before after rc sha uuid deadline
+    [[ "$mode" == install || "$mode" == restore ]] || return 1
+    target="$(orange_ssh_target)" || return 1
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes "$target" \
+        "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5.${RESET}" >&2
+        return 1
+    fi
+    before="$(ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes "$target" \
+        'cat /proc/sys/kernel/random/boot_id')" || return 1
+    [[ "$before" =~ ^[0-9a-f-]{36}$ ]] || return 1
+    if [[ "$mode" == install ]]; then
+        python3 -B -u "${PROJECT_DIR}/onboard/uart_boot.py" capture "$target" || return 1
+        read -r sha uuid < <(python3 -B -c \
+            'import json,sys; s=json.load(open(sys.argv[1])); print(s["before"],s["uuid"])' \
+            "${PROJECT_DIR}/tmp/uart-boot/state.json")
+        [[ "$sha" =~ ^[0-9a-f]{64}$ && "$uuid" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+    else
+        sha=''
+        uuid=''
+    fi
+    payload="$(base64 -w0 "${PROJECT_DIR}/onboard/uart_boot.py")" || return 1
+    echo -e "${YELLOW}[Orange Pi] Потребуется sudo. После сохранения настройки плата перезапустится.${RESET}"
+    ssh -tt -o ConnectTimeout=8 -o StrictHostKeyChecking=yes "$target" \
+        "sudo python3 -B -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"uart_boot.py\", \"exec\"))' $mode $sha $uuid"
+    rc=$?
+    if [[ $rc -ne 0 && $rc -ne 255 ]]; then
+        echo -e "${RED}[ОШИБКА] Настройка Orange не завершилась; перезапуск не подтверждён.${RESET}" >&2
+        return "$rc"
+    fi
+    echo -e "${YELLOW}[Orange Pi] Жду перезапуск и возвращение связи ESP32.${RESET}"
+    deadline=$((SECONDS + 100))
+    while (( SECONDS < deadline )); do
+        after="$(ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=yes "$target" \
+            'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" || after=''
+        if [[ "$after" =~ ^[0-9a-f-]{36}$ && "$after" != "$before" ]]; then
+            if [[ "$mode" == install ]]; then
+                ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes "$target" \
+                    'test -c /dev/ttyS4 && test -r /dev/ttyS4 && test -w /dev/ttyS4 && systemctl -q is-active opi-esp32-ppp.service' || return 1
+                echo -e "${GREEN}[Orange Pi] Перезапуск подтверждён; UART4 и PPP через ESP32 доступны.${RESET}"
+            else
+                ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes "$target" \
+                    'test ! -e /dev/ttyS4 && systemctl -q is-active opi-esp32-ppp.service' || return 1
+                echo -e "${GREEN}[Откат] Перезапуск подтверждён; прежняя конфигурация и PPP доступны.${RESET}"
+            fi
+            return 0
+        fi
+        sleep 2
+    done
+    echo -e "${RED}[ОШИБКА] Перезапуск или возврат SSH не подтверждён. Копия: ${PROJECT_DIR}/tmp/uart-boot/${RESET}" >&2
+    return 1
 }
 
 # Включает или отключает полноэкранную оболочку CASE на Orange Pi.
@@ -719,6 +792,12 @@ case "${ACTION}" in
     opi-init)
         run_logged action_opi_init
         ;;
+    opi-local-bootstrap)
+        run_logged sudo python3 -B -u "${PROJECT_DIR}/opi_local_bootstrap.py"
+        ;;
+    opi-restore-card)
+        run_logged python3 -B -u "${PROJECT_DIR}/opi_restore_card.py" "$@"
+        ;;
     opi-ufi-info)
         run_logged action_opi_ufi_info
         ;;
@@ -758,6 +837,15 @@ case "${ACTION}" in
     opi-uart-check)
         run_logged action_opi_uart_check
         ;;
+    uart-on)
+        run_logged action_opi_uart_switch install
+        ;;
+    uart-off)
+        run_logged action_opi_uart_switch restore
+        ;;
+    uart-card)
+        run_logged sudo python3 -B -u "${PROJECT_DIR}/onboard/uart_boot.py" card
+        ;;
     opi-ppp-trace)
         run_logged action_opi_wifi trace
         ;;
@@ -781,6 +869,16 @@ case "${ACTION}" in
         ;;
     pilot)
         run_logged python3 -B -u "${PROJECT_DIR}/onboard/pilot.py"
+        ;;
+    check)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/check.py" "$@"
+        ;;
+    check-uart)
+        if [[ $# -eq 0 ]]; then
+            run_logged python3 -B -u "${PROJECT_DIR}/onboard/check_uart.py" --run
+        else
+            run_logged python3 -B -u "${PROJECT_DIR}/onboard/check_uart.py" "$@"
+        fi
         ;;
     preflight)
         if [[ "${1:-}" == "--board" ]]; then
@@ -810,6 +908,9 @@ case "${ACTION}" in
         ;;
     cam-voice)
         run_logged python3 -B -u "${PROJECT_DIR}/onboard/cam_voice.py" "$@"
+        ;;
+    imu-guided)
+        run_logged python3 -B -u "${PROJECT_DIR}/onboard/kalibr_guided_start.py" "$@"
         ;;
     opi-heartbeat)
         run_logged python3 -B -u "${PROJECT_DIR}/onboard/heartbeat_start.py" "$@"
