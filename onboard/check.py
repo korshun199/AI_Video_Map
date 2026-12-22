@@ -562,6 +562,105 @@ print(json.dumps(out,ensure_ascii=False))'''
     return value
 
 
+def color_enabled():
+    """Определить, нужно ли раскрашивать вывод для человека в терминале."""
+    if os.environ.get('NO_COLOR'):
+        return False
+    if os.environ.get('AIVM_COLOR') == '1':
+        return True
+    return sys.stdout.isatty()
+
+
+def color_code_for_line(line):
+    """Выбрать ANSI-код цвета по смыслу строки журнала или доклада."""
+    stripped = line.strip()
+    if not stripped:
+        return ''
+    # Сначала критические ошибки и опасные состояния.
+    if (stripped.startswith(('[ОШИБКА]', '[ОПАСНО]')) or
+            'прерван или есть ошибка' in stripped or
+            'ошибка по SYS_STATUS' in stripped or
+            'не подтверждён' in stripped or
+            'не подтверждено' in stripped or
+            'нет подтверждения' in stripped or
+            'не подтверждены' in stripped):
+        return '1;31'
+    # Предупреждения и ограничения, не являющиеся аварией.
+    if (stripped.startswith('[ВНИМАНИЕ]') or
+            'завершён с замечаниями' in stripped or
+            'Готовность к вылету не подтверждена' in stripped or
+            'отключён' in stripped or
+            'не обнаружен' in stripped or
+            'не проверена' in stripped or
+            'не проверяются' in stripped or
+            'не измеряются' in stripped or
+            'не поступила' in stripped or
+            'неизвестны' in stripped):
+        return '1;33'
+    # Успешные проверки и итоговый проход.
+    if ('Стендовый тест: пройден' in stripped or
+            'исправен по SYS_STATUS' in stripped or
+            '[Итог] DISARM подтверждён' in stripped or
+            '[ARM] подтверждён' in stripped or
+            '[DISARM] подтверждён' in stripped or
+            '[Газ] изменение команд выходам подтверждено' in stripped or
+            '[Стик] левая и правая команды подтверждены' in stripped or
+            'изменение команд есть' in stripped or
+            stripped == '[Полётник] DISARM'):
+        return '1;32'
+    # Защита и момент армирования выделяем отдельно.
+    if stripped.startswith('[ЗАЩИТА]') or stripped == '[ЭТАП] ARM.':
+        return '1;35'
+    # Подробные JSON-снимки приглушаем, чтобы не мешали читать ход теста.
+    if stripped.startswith(('[ЗАПАС]', '[ВЫХОДЫ]', '[Результат]')):
+        return '90'
+    # Этапы, транспорт, БК и заголовок доклада.
+    if stripped.startswith(('[ДОКЛАД]', '[ЭТАП]', '[UART]', '[БК]', '[Стенд]')):
+        return '1;36'
+    # Показания подсистем.
+    if stripped.startswith(('[IMU]', '[Барометр]', '[Питание]', '[Пульт]', '[Связь]',
+                            '[ESC]', '[Камера]', '[Навигация]', '[Светофор]',
+                            '[Полётник]', '[Стик]', '[Датчик]', '[Моторы]')):
+        return '36'
+    return ''
+
+
+def colorize_line(line):
+    """Окрасить одну строку без изменения её смысла."""
+    if not color_enabled():
+        return line
+    code = color_code_for_line(line)
+    if not code:
+        return line
+    return f'\033[{code}m{line}\033[0m'
+
+
+def colorize_chunk(text):
+    """Построчно раскрасить фрагмент потока, сохранив исходные переводы строк."""
+    if not color_enabled() or not text:
+        return text
+    out = []
+    for part in text.splitlines(keepends=True):
+        if part.endswith('\r\n'):
+            body, ending = part[:-2], '\r\n'
+        elif part.endswith('\n'):
+            body, ending = part[:-1], '\n'
+        else:
+            body, ending = part, ''
+        out.append(colorize_line(body) + ending)
+    return ''.join(out)
+
+
+def print_colored(line):
+    """Вывести строку с учётом выбранного режима раскраски."""
+    print(colorize_line(line), flush=True)
+
+
+def print_prompt(text):
+    """Окрасить приглашение к вводу, если включены цвета."""
+    return f'\033[1;33m{text}\033[0m' if color_enabled() else text
+
+
 def render_report(text, rc, run_id):
     """Вывести короткий доклад по фактам журнала, сохранив неопределённость."""
     import preflight_report
@@ -585,35 +684,36 @@ def render_report(text, rc, run_id):
     outcome = ('пройден' if complete else
                'завершён с замечаниями' if rc == 0 and report['phase'] == 'complete' else
                'прерван или есть ошибка')
-    print('\n[ДОКЛАД] Стендовый тест: ' + outcome + '.', flush=True)
+    print('', flush=True)
+    print_colored('[ДОКЛАД] Стендовый тест: ' + outcome + '.')
     for item in report['sensors']:
-        print('[Датчик] ' + item, flush=True)
-    print('[ARM] ' + ('подтверждён полётником.' if '[ЭТАП] минимум.' in text
-                       else 'не подтверждён.'), flush=True)
-    print('[Газ] ' + ('изменение команд выходам подтверждено.' if result.get('commanded_throttle_response') is True
-                       else 'нет подтверждения.'), flush=True)
-    print('[Стик] ' + ('левая и правая команды подтверждены в RC-канале.' if result.get('stick_yaw_confirmed') is True
-                       else 'обе команды не подтверждены.'), flush=True)
-    print('[Выходы] При левом стике изменение команд ' +
-          ('есть' if left_changed else 'не подтверждено') + '; при правом — ' +
-          ('есть.' if right_changed else 'не подтверждено.'), flush=True)
+        print_colored('[Датчик] ' + item)
+    print_colored('[ARM] ' + ('подтверждён полётником.' if '[ЭТАП] минимум.' in text
+                               else 'не подтверждён.'))
+    print_colored('[Газ] ' + ('изменение команд выходам подтверждено.' if result.get('commanded_throttle_response') is True
+                               else 'нет подтверждения.'))
+    print_colored('[Стик] ' + ('левая и правая команды подтверждены в RC-канале.' if result.get('stick_yaw_confirmed') is True
+                                else 'обе команды не подтверждены.'))
+    print_colored('[Выходы] При левом стике изменение команд ' +
+                  ('есть' if left_changed else 'не подтверждено') + '; при правом — ' +
+                  ('есть.' if right_changed else 'не подтверждено.'))
     initial_disarm = '[Полётник] DISARM' in text and '[ЭТАП] ARM.' not in text
-    print('[DISARM] ' + ('подтверждён.' if report['disarm_confirmed'] else
-                         'подтверждён до теста, ARM не выполнялся.' if initial_disarm else
-                         'не подтверждён!'), flush=True)
+    print_colored('[DISARM] ' + ('подтверждён.' if report['disarm_confirmed'] else
+                                 'подтверждён до теста, ARM не выполнялся.' if initial_disarm else
+                                 'не подтверждён!'))
     if '[ЭТАП] ARM.' in text and not report['disarm_confirmed']:
-        print('[ОПАСНО] Отключи аккумулятор; состояние полётника неизвестно.', flush=True)
-    print('[Моторы] Обороты и физический отклик по выходным командам не измеряются.', flush=True)
+        print_colored('[ОПАСНО] Отключи аккумулятор; состояние полётника неизвестно.')
+    print_colored('[Моторы] Обороты и физический отклик по выходным командам не измеряются.')
     for line in text.splitlines():
         if line.startswith(('[БК]', '[IMU]', '[Барометр]', '[Питание]', '[Пульт]', '[Связь]',
                             '[ESC]', '[Камера]', '[Навигация]')):
-            print(line, flush=True)
+            print_colored(line)
     lights = any('ESP32 подтвердила сигнал' in item['detail'] for item in report['lights'])
-    print('[Светофор] ' + ('ESP32 ответила; видимость диодов не проверена.' if lights else
-                           'подтверждения ответа нет.'), flush=True)
+    print_colored('[Светофор] ' + ('ESP32 ответила; видимость диодов не проверена.' if lights else
+                                   'подтверждения ответа нет.'))
     for error in report['errors']:
-        print('[ОШИБКА] ' + error, flush=True)
-    print('[Полёт] Готовность к вылету не подтверждена: точность калибровки и навигация не проверены.', flush=True)
+        print_colored('[ОШИБКА] ' + error)
+    print_colored('[Полёт] Готовность к вылету не подтверждена: точность калибровки и навигация не проверены.')
     return complete
 
 
@@ -630,7 +730,7 @@ def watch(target, run_id):
         chunk = item.get('text', '')
         if chunk:
             parts.append(chunk)
-            print(chunk, end='', flush=True)
+            print(colorize_chunk(chunk), end='', flush=True)
         state = item.get('state')
         if isinstance(state, dict) and state.get('run_id') == run_id:
             seen = True
@@ -676,12 +776,12 @@ def main(argv=None):
         if not args.resume:
             if not sys.stdin.isatty():
                 raise RuntimeError('нужен терминал для подтверждения условий стенда')
-            answer = input('Винты сняты, аккумулятор подключён, дрон закреплён и ты рядом с разъёмом? Введи готово: ')
+            answer = input(print_prompt('Винты сняты, аккумулятор подключён, дрон закреплён и ты рядом с разъёмом? Введи готово: '))
             if answer.strip().lower() != 'готово':
                 raise RuntimeError('условия стенда не подтверждены')
             directory = deploy(target)
             run_id = uuid.uuid4().hex
-            print(f'[БК] Номер запуска: {run_id}', flush=True)
+            print_colored(f'[БК] Номер запуска: {run_id}')
             # После отправки команды запуск может состояться даже при потере SSH-ответа.
             started = True
             launch(target, directory, run_id)
@@ -690,11 +790,11 @@ def main(argv=None):
         return watch(target, run_id)
     except (EOFError, KeyboardInterrupt, ImportError, OSError, RuntimeError,
             subprocess.SubprocessError, TypeError, ValueError) as error:
-        print(f'[ОШИБКА] {error}', flush=True)
+        print_colored(f'[ОШИБКА] {error}')
         if started and run_id:
-            print('[ВНИМАНИЕ] Просмотр прерван; бортовой процесс может продолжаться.', flush=True)
-            print(f'[ВНИМАНИЕ] Возобновить просмотр: ./run check --resume {run_id}', flush=True)
-            print('[ВНИМАНИЕ] Если DISARM неизвестен или моторы не остановились, отключи аккумулятор.', flush=True)
+            print_colored('[ВНИМАНИЕ] Просмотр прерван; бортовой процесс может продолжаться.')
+            print_colored(f'[ВНИМАНИЕ] Возобновить просмотр: ./run check --resume {run_id}')
+            print_colored('[ВНИМАНИЕ] Если DISARM неизвестен или моторы не остановились, отключи аккумулятор.')
         return 1
 
 

@@ -239,9 +239,9 @@ with open(lock,'a') as guard:
             raise RuntimeError(result.stderr.strip() or 'ошибка копирования UART-сценария')
         if installed() != expected:
             raise RuntimeError('UART-сценарий после копирования отличается от исходного')
-        print('[БК] Отдельный UART-сценарий записан и сверен.', flush=True)
+        print(check.colorize_line('[БК] Отдельный UART-сценарий записан и сверен.'), flush=True)
     else:
-        print('[БК] UART-сценарий уже сверен.', flush=True)
+        print(check.colorize_line('[БК] UART-сценарий уже сверен.'), flush=True)
     return directory
 
 
@@ -261,9 +261,22 @@ def launch(target, directory, run_id):
 def probe(target, directory, run_id):
     """Удалённо выполнить опрос UART без ARM и двигателей."""
     args = [check.PYTHON, '-B', '-u', directory + '/check_uart.py', '--board-probe', run_id]
-    result = subprocess.run(['ssh', *check.SSH_OPTIONS, target, shlex.join(args)],
-                            text=True, timeout=110)
-    return result.returncode
+    process = subprocess.Popen(['ssh', *check.SSH_OPTIONS, target, shlex.join(args)],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline = time.monotonic() + 110
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            if time.monotonic() > deadline:
+                process.kill()
+                raise subprocess.TimeoutExpired(process.args, 110)
+            print(check.colorize_chunk(line), end='', flush=True)
+        return process.wait(timeout=max(1.0, deadline - time.monotonic()))
+    except BaseException:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        raise
 
 
 def main(argv=None):
@@ -293,7 +306,7 @@ def main(argv=None):
         if args.run:
             if not sys.stdin.isatty():
                 raise RuntimeError('нужен терминал для подтверждения условий стенда')
-            answer = input('Винты сняты, аккумулятор подключён, дрон закреплён и ты рядом с разъёмом? Введи готово: ')
+            answer = input(check.print_prompt('Винты сняты, аккумулятор подключён, дрон закреплён и ты рядом с разъёмом? Введи готово: '))
             if answer.strip().lower() != 'готово':
                 raise RuntimeError('условия стенда не подтверждены')
         if args.resume:
@@ -302,7 +315,7 @@ def main(argv=None):
             return check.watch(target, run_id)
         directory = deploy(target)
         run_id = uuid.uuid4().hex
-        print(f'[БК] Номер UART-запуска: {run_id}', flush=True)
+        check.print_colored(f'[БК] Номер UART-запуска: {run_id}')
         if args.probe:
             return probe(target, directory, run_id)
         # При потере SSH-ответа команда запуска всё равно могла дойти до БК.
@@ -312,11 +325,11 @@ def main(argv=None):
         return check.watch(target, run_id)
     except (EOFError, KeyboardInterrupt, ImportError, OSError, RuntimeError,
             subprocess.SubprocessError, TypeError, ValueError) as error:
-        print('[ОШИБКА] ' + str(error), flush=True)
+        check.print_colored('[ОШИБКА] ' + str(error))
         if started and run_id:
-            print('[ВНИМАНИЕ] Бортовой процесс может продолжаться.', flush=True)
-            print(f'[ВНИМАНИЕ] Возобновить: python3 -B onboard/check_uart.py --resume {run_id}', flush=True)
-            print('[ВНИМАНИЕ] Если DISARM неизвестен или моторы не остановились, отключи аккумулятор.', flush=True)
+            check.print_colored('[ВНИМАНИЕ] Бортовой процесс может продолжаться.')
+            check.print_colored(f'[ВНИМАНИЕ] Возобновить: python3 -B onboard/check_uart.py --resume {run_id}')
+            check.print_colored('[ВНИМАНИЕ] Если DISARM неизвестен или моторы не остановились, отключи аккумулятор.')
         return 1
 
 

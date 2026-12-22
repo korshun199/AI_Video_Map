@@ -6,7 +6,7 @@ import sys
 import time
 
 # Адрес ESP32 в домашней сети и порт её UDP-приёмника.
-ESP32_HOST = '192.168.20.131'
+ESP32_HOST = '192.168.20.109'
 ESP32_PORT = 41414
 COLORS = {'red', 'blue', 'yellow', 'green'}
 MAX_DURATION_SECONDS = 300

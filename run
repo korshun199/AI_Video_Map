@@ -572,7 +572,7 @@ action_opi_wifi_dns() {
     local target user wifi_target model payload mode
     target="$(orange_ssh_target)" || return 1
     user="${target%@*}"
-    wifi_target="${user}@192.168.20.131"
+    wifi_target="${user}@192.168.20.109"
     model="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes "$wifi_target" "tr -d '\000' </proc/device-tree/model")" || return 1
     if [[ "$model" != 'Orange Pi 5' ]]; then
         echo -e "$RED[ОШИБКА] SSH через ESP32 ведёт не к Orange Pi 5.$RESET" >&2
@@ -871,13 +871,13 @@ case "${ACTION}" in
         run_logged python3 -B -u "${PROJECT_DIR}/onboard/pilot.py"
         ;;
     check)
-        run_logged python3 -B -u "${PROJECT_DIR}/onboard/check.py" "$@"
+        run_logged env AIVM_COLOR=1 python3 -B -u "${PROJECT_DIR}/onboard/check.py" "$@"
         ;;
     check-uart)
         if [[ $# -eq 0 ]]; then
-            run_logged python3 -B -u "${PROJECT_DIR}/onboard/check_uart.py" --run
+            run_logged env AIVM_COLOR=1 python3 -B -u "${PROJECT_DIR}/onboard/check_uart.py" --run
         else
-            run_logged python3 -B -u "${PROJECT_DIR}/onboard/check_uart.py" "$@"
+            run_logged env AIVM_COLOR=1 python3 -B -u "${PROJECT_DIR}/onboard/check_uart.py" "$@"
         fi
         ;;
     preflight)
