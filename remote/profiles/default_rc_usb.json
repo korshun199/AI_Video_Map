@@ -1,0 +1,25 @@
+{
+  "name": "rc_usb_default",
+  "source": "rc_usb",
+  "description": "USB-радиопульт (EdgeTX/OpenTX/RadioMaster/ELRS): раскладка AETR, прямой газ, аппаратные тумблеры.",
+  "axis_map": {
+    "roll": 0,
+    "pitch": 1,
+    "throttle": 2,
+    "yaw": 3
+  },
+  "invert": {
+    "roll": false,
+    "pitch": false,
+    "throttle": false,
+    "yaw": false
+  },
+  "deadzone": 0.02,
+  "expo": 0.15,
+  "centered_throttle": false,
+  "arm_channel": 4,
+  "mode_channel": 5,
+  "buttons": {
+    "estop": 0
+  }
+}

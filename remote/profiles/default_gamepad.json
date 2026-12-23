@@ -1,0 +1,30 @@
+{
+  "name": "gamepad_default",
+  "source": "gamepad",
+  "description": "Универсальный геймпад HID (Xbox/PS): подпружиненный левый стик газа по умолчанию.",
+  "axis_map": {
+    "yaw": 0,
+    "throttle": 1,
+    "roll": 2,
+    "pitch": 3
+  },
+  "invert": {
+    "yaw": false,
+    "throttle": true,
+    "roll": false,
+    "pitch": true
+  },
+  "deadzone": 0.08,
+  "expo": 0.25,
+  "centered_throttle": true,
+  "throttle_rate_per_sec": 0.5,
+  "buttons": {
+    "arm": 7,
+    "disarm": 6,
+    "estop": 1,
+    "mode_stabilize": 0,
+    "mode_alt_hold": 2,
+    "mode_guided": 3,
+    "mode_land": 4
+  }
+}

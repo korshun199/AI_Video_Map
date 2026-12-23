@@ -1,0 +1,10 @@
+{
+  "name": "keyboard_default",
+  "source": "keyboard",
+  "description": "Клавиатура для стола, SITL и первых проверок: стрелки/WASD, шаговый газ, пробел = сброс.",
+  "throttle_step": 0.05,
+  "stick_step": 0.6,
+  "deadzone": 0.0,
+  "expo": 0.0,
+  "centered_throttle": false
+}

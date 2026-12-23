@@ -960,6 +960,21 @@ case "${ACTION}" in
     fc-flash-tbf81-qmc-osd)
         run_logged python3 -B -u "${PROJECT_DIR}/fc/flash_tbf81_qmc_osd.py" "$@"
         ;;
+    wg-gen)
+        run_logged python3 -B -u "${PROJECT_DIR}/remote/wg/gen_configs.py" "$@"
+        ;;
+    wg-install-pc)
+        run_logged bash -c 'set -euo pipefail; echo "[WG] Установка wireguard-tools на ПК (нужен sudo)..."; sudo apt-get update && sudo apt-get install -y wireguard-tools'
+        ;;
+    wg-up-pc)
+        run_logged bash -c 'set -euo pipefail; CONF="${1:-'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf}"; test -f "$CONF" || { echo "[ОШИБКА] Нет файла $CONF"; exit 1; }; echo "[WG] Поднятие туннеля $CONF..."; sudo wg-quick up "$CONF"' -- "$@"
+        ;;
+    wg-down-pc)
+        run_logged bash -c 'set -euo pipefail; CONF="${1:-'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf}"; test -f "$CONF" || { echo "[ОШИБКА] Нет файла $CONF"; exit 1; }; echo "[WG] Остановка туннеля $CONF..."; sudo wg-quick down "$CONF"' -- "$@"
+        ;;
+    wg-status-pc)
+        run_logged sudo wg show
+        ;;
     help|-h|--help)
         run_logged show_help
         ;;
