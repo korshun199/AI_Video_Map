@@ -11,18 +11,18 @@
 - `profiles/` — шаблоны JSON-профилей (`default_keyboard.json`, `default_gamepad.json`, `default_rc_usb.json`).
 - `ground_app.py` — пульт пилота на ПК с `curses` HUD (связь, `RTT`, потери, возраст телеметрии, `АКБ`, `OPi5`, активный источник).
 - `ui_config.py` / `ui_config.json` — единый JSON-конфиг тем, шрифтов, сетки кнопок, HUD, терминала и сети для графического пульта с валидацией.
-- `pilot_gui.py` — графический пульт пилота «Маша Т16» на `PySide6` (по умолчанию БЕЗ автоподключения; логотип, кнопка связи, видео-заглушка с авиационным HUD, настраиваемая панель кнопок, двухшаговый `ARM` `F → G`, `E-STOP`, терминал с фильтром, строка состояния, редактор настроек).
+- `pilot_gui.py` — графический пульт пилота «Маша Т16» на `PySide6` (по умолчанию БЕЗ автоподключения; логотип, кнопка связи, видео-заглушка с авиационным HUD, настраиваемая панель кнопок, двухшаговый `ARM` `F → G`, `E-STOP`, терминал с фильтром, строка состояния, редактор настроек; единый лаунчер в корне: [`../start_pilot.sh`](../start_pilot.sh)).
 - `test_ui_config.py` / `test_pilot_gui.py` — юнит- и offscreen smoke-тесты конфига и GUI.
 - `drone_agent.py` — бортовой агент (`UDP ↔ MAVLink2`, `source_system=255` под `MAV_GCS_SYSID=255`, watchdog `0.8 с` `release`/`neutral`/`land`, защита `ARM` при газе `> 5%`, `--dry-run`, `--selftest`).
 - `test_remote.py` — юнит-тесты и локальный UDP loopback-тест (`14/14 OK`).
 - `test_sitl_lte.py` — сквозной прогон в `ArduCopter SITL 4.7.1` (`normal` и `lte` с задержкой `75±20 мс` в сторону и `8%` потерь; `all_passed=True`).
 
-## Проверки
+## Проверки и запуск
 ```bash
+./start_pilot.sh --check
+./start_pilot.sh --test
+./start_pilot.sh
 python3 -m unittest remote/test_remote.py -v
-python3 -m unittest remote/test_ui_config.py -v
-QT_QPA_PLATFORM=offscreen python3 -m unittest remote/test_pilot_gui.py -v
-python3 -m remote.pilot_gui
 python3 remote/ground_app.py --selftest
 python3 remote/drone_agent.py --selftest
 python3 remote/test_sitl_lte.py
