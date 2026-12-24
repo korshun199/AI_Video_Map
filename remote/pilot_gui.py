@@ -1,0 +1,1211 @@
+"""Графический пульт пилота «Маша Т16» на PySide6 для модуля `remote/`.
+
+Собирает окно строго по схеме `remote/ui_config.json`:
+- шапка: логотип, название, версия, кнопка подключения (с адресом и индикатором);
+- центральная область: заглушка/окно видео с авиационным HUD и правая панель кнопок;
+- нижняя часть: сворачиваемый/изменяемый терминал логов и строка состояния.
+
+По умолчанию окно запускается БЕЗ автоподключения к борту и без подачи команд;
+кнопка `ARM / DISARM` защищена двухшаговым подтверждением с таймаутом.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import math
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QKeyEvent,
+    QPainter,
+    QPen,
+    QPolygonF,
+    QShortcut,
+    QKeySequence,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+    QDoubleSpinBox,
+    QCheckBox,
+)
+
+from remote.ground_app import GroundSession, build_input_manager
+from remote.ground_inputs import InputError, KeyboardAdapter
+from remote.protocol import (
+    MODE_ALT_HOLD,
+    MODE_GUIDED_NOGPS,
+    MODE_LAND,
+    MODE_NAMES,
+    MODE_STABILIZE,
+    TLM_FLAG_ARMED,
+    TLM_FLAG_FC_OK,
+    TLM_FLAG_VIDEO_OK,
+    TLM_FLAG_WATCHDOG,
+    TelemetryPacket,
+)
+from remote.ui_config import (
+    UiConfigError,
+    get_active_colors,
+    hex_to_rgba_css,
+    load_ui_config,
+    save_ui_config,
+    validate_ui_config,
+)
+
+# Соответствие строкового имени режима из ui_config его числовому ID в MAVLink/протоколе.
+MODE_NAME_TO_ID: dict[str, int] = {
+    "STABILIZE": MODE_STABILIZE,
+    "ALT_HOLD": MODE_ALT_HOLD,
+    "GUIDED_NOGPS": MODE_GUIDED_NOGPS,
+    "LAND": MODE_LAND,
+}
+
+
+def build_stylesheet(config: dict[str, Any]) -> str:
+    """Формирует QSS-таблицу стилей окна по активной теме из `config`.
+
+    Проверяет наличие всех нужных цветовых ключей через `get_active_colors`.
+    """
+    c = get_active_colors(config)
+    fonts = config["fonts"]
+    controls = config["controls"]
+    radius = int(controls["button_radius_px"])
+    ui_size = int(fonts["ui_size"])
+    btn_size = int(fonts["button_size"])
+    mono_size = int(fonts["mono_size"])
+    mono_fam = str(fonts["mono_family"])
+    ui_fam = str(fonts["ui_family"])
+    return f"""
+    QMainWindow, QDialog {{
+        background-color: {c['window_bg']};
+        color: {c['text_primary']};
+        font-family: "{ui_fam}", sans-serif;
+        font-size: {ui_size}px;
+    }}
+    QFrame#HeaderBar {{
+        background-color: {c['header_bg']};
+        border: 1px solid {c['border']};
+        border-radius: 6px;
+    }}
+    QFrame#StatusBarFrame {{
+        background-color: {c['status_bar_bg']};
+        border: 1px solid {c['border']};
+        border-radius: 6px;
+    }}
+    QFrame#ControlsPanel, QFrame#TerminalFrame {{
+        background-color: {c['panel_bg']};
+        border: 1px solid {c['border']};
+        border-radius: 6px;
+    }}
+    QLabel {{
+        color: {c['text_primary']};
+    }}
+    QLabel#SecondaryLabel {{
+        color: {c['text_secondary']};
+    }}
+    QLabel#MutedLabel {{
+        color: {c['text_muted']};
+    }}
+    QPushButton {{
+        background-color: {c['button_bg']};
+        color: {c['text_primary']};
+        border: 1px solid {c['border']};
+        border-radius: {radius}px;
+        font-size: {btn_size}px;
+        font-weight: 600;
+        padding: 4px 10px;
+    }}
+    QPushButton:hover {{
+        background-color: {c['button_hover_bg']};
+        border-color: {c['border_focus']};
+    }}
+    QPushButton:disabled {{
+        color: {c['text_muted']};
+    }}
+    QPushButton[role="accent"] {{
+        background-color: {c['accent']};
+        color: {c['text_on_accent']};
+        border-color: {c['accent']};
+    }}
+    QPushButton[role="warn"] {{
+        background-color: {c['arm_idle']};
+        color: #11161d;
+        border-color: {c['arm_idle']};
+    }}
+    QPushButton[role="armed"] {{
+        background-color: {c['arm_armed']};
+        color: {c['text_on_accent']};
+        border-color: {c['arm_armed']};
+    }}
+    QPushButton[role="danger"], QPushButton#EstopButton {{
+        background-color: {c['estop_bg']};
+        color: {c['estop_fg']};
+        border: 2px solid {c['estop_border']};
+        font-weight: 800;
+    }}
+    QPushButton[role="mode"][active="true"] {{
+        background-color: {c['button_active_bg']};
+        color: {c['text_primary']};
+        border-color: {c['accent']};
+    }}
+    QPushButton[role="reserved"] {{
+        background-color: transparent;
+        color: {c['text_muted']};
+        border: 1px dashed {c['border']};
+    }}
+    QPlainTextEdit#TerminalView {{
+        background-color: {c['terminal_bg']};
+        color: {c['text_primary']};
+        border: 1px solid {c['border']};
+        border-radius: 4px;
+        font-family: "{mono_fam}", monospace;
+        font-size: {mono_size}px;
+    }}
+    QGroupBox {{
+        color: {c['text_secondary']};
+        border: 1px solid {c['border']};
+        border-radius: 6px;
+        margin-top: 8px;
+        padding-top: 10px;
+        font-weight: 600;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin;
+        left: 8px;
+        padding: 0 4px;
+    }}
+    """
+
+
+class QuadLogoWidget(QWidget):
+    """Компактный векторный логотип квадрокоптера для шапки окна."""
+
+    def __init__(self, size_px: int = 36, color_hex: str = "#3b82f6", parent: QWidget | None = None) -> None:
+        """Создаёт виджет логотипа указанного размера и цвета."""
+        super().__init__(parent)
+        self._color = QColor(color_hex)
+        self.setFixedSize(size_px, size_px)
+
+    def apply_style(self, size_px: int, color_hex: str) -> None:
+        """Обновляет размер и цвет логотипа при смене настроек/темы."""
+        self._color = QColor(color_hex)
+        self.setFixedSize(size_px, size_px)
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        """Рисует крест квадрокоптера с четырьмя роторами."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        cx, cy = w / 2.0, h / 2.0
+        arm = min(w, h) * 0.28
+        rot_r = min(w, h) * 0.14
+        pen = QPen(self._color, max(1.8, w * 0.06))
+        p.setPen(pen)
+        corners = [
+            QPointF(cx - arm, cy - arm),
+            QPointF(cx + arm, cy - arm),
+            QPointF(cx - arm, cy + arm),
+            QPointF(cx + arm, cy + arm),
+        ]
+        for pt in corners:
+            p.drawLine(QPointF(cx, cy), pt)
+            p.drawEllipse(pt, rot_r, rot_r)
+        p.setBrush(self._color)
+        p.drawEllipse(QPointF(cx, cy), w * 0.09, h * 0.09)
+
+
+class VideoHudWidget(QWidget):
+    """Окно видеопотока с заглушкой и накладываемым авиационным HUD."""
+
+    def __init__(self, config: dict[str, Any], parent: QWidget | None = None) -> None:
+        """Инициализирует видеовиджет по разделу `video` из `config`."""
+        super().__init__(parent)
+        self._config = config
+        self._hud_enabled = bool(config["video"]["hud_enabled"])
+        self._telemetry: TelemetryPacket | None = None
+        self._mode_label = "STABILIZE"
+        self._source_label = "keyboard"
+        self._armed = False
+        self._recording = False
+        self._online = False
+        self.setMinimumSize(360, 240)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def apply_config(self, config: dict[str, Any]) -> None:
+        """Применяет новую конфигурацию оформления и параметров HUD."""
+        self._config = config
+        self.update()
+
+    def set_hud_enabled(self, enabled: bool) -> None:
+        """Включает или выключает отображение оверлея HUD."""
+        self._hud_enabled = bool(enabled)
+        self.update()
+
+    def hud_enabled(self) -> bool:
+        """Возвращает текущее состояние видимости HUD."""
+        return self._hud_enabled
+
+    def update_state(
+        self,
+        telemetry: TelemetryPacket | None,
+        mode_label: str,
+        source_label: str,
+        armed: bool,
+        recording: bool,
+        online: bool,
+    ) -> None:
+        """Обновляет отображаемые на HUD данные телеметрии и состояния пульта."""
+        self._telemetry = telemetry
+        self._mode_label = mode_label
+        self._source_label = source_label
+        self._armed = armed
+        self._recording = recording
+        self._online = online
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        """Отрисовывает фон видео, сетку прицела, заглушку и элементы HUD."""
+        c = get_active_colors(self._config)
+        vcfg = self._config["video"]
+        hud_items = vcfg["hud_items"]
+        hud_size = int(self._config["fonts"]["hud_size"])
+        opacity = float(vcfg["hud_opacity"])
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect()
+        p.fillRect(rect, QColor(c["video_bg"]))
+
+        # Лёгкая сетка-перекрестие на фоне видео.
+        if vcfg.get("show_grid"):
+            grid_color = QColor(c["border"])
+            grid_color.setAlpha(70)
+            p.setPen(QPen(grid_color, 1))
+            w, h = rect.width(), rect.height()
+            p.drawLine(w // 2, 0, w // 2, h)
+            p.drawLine(0, h // 2, w, h // 2)
+            p.drawEllipse(QPointF(w / 2.0, h / 2.0), min(w, h) * 0.12, min(w, h) * 0.12)
+
+        # Заглушка, пока нет живого видеопотока.
+        p.setPen(QColor(c["text_muted"]))
+        title_font = QFont(self._config["fonts"]["ui_family"], max(12, hud_size + 4), QFont.Weight.Bold)
+        sub_font = QFont(self._config["fonts"]["ui_family"], max(9, hud_size - 1))
+        p.setFont(title_font)
+        title_rect = QRectF(0, rect.height() * 0.38, rect.width(), 34)
+        p.drawText(title_rect, Qt.AlignmentFlag.AlignCenter, str(vcfg["placeholder_title"]))
+        p.setFont(sub_font)
+        sub_rect = QRectF(0, rect.height() * 0.38 + 34, rect.width(), 24)
+        status_note = str(vcfg["default_stream_label"]) if not self._online else "Ожидание RTP/H.264"
+        p.drawText(sub_rect, Qt.AlignmentFlag.AlignCenter, f"{vcfg['placeholder_subtitle']} • {status_note}")
+
+        if not self._hud_enabled:
+            return
+        self._draw_hud(p, rect, c, hud_items, hud_size, opacity)
+
+    def _draw_hud(
+        self,
+        p: QPainter,
+        rect: Any,
+        c: dict[str, str],
+        hud_items: dict[str, Any],
+        hud_size: int,
+        opacity: float,
+    ) -> None:
+        """Рисует накладываемые элементы авиационного HUD поверх кадра."""
+        p.save()
+        p.setOpacity(max(0.15, min(1.0, opacity)))
+        fg = QColor(c["hud_fg"])
+        accent = QColor(c["hud_accent"])
+        bg = QColor(c["hud_bg"][:7]) if len(c["hud_bg"]) >= 7 else QColor(11, 15, 20)
+        bg.setAlpha(175)
+        font = QFont(self._config["fonts"]["mono_family"], hud_size, QFont.Weight.DemiBold)
+        p.setFont(font)
+
+        tlm = self._telemetry
+        w, h = rect.width(), rect.height()
+        pad = 12
+
+        def draw_badge(x: int, y: int, text: str, text_color: QColor | None = None) -> int:
+            fm = p.fontMetrics()
+            tw = fm.horizontalAdvance(text) + 14
+            th = fm.height() + 8
+            p.fillRect(QRectF(x, y, tw, th), bg)
+            p.setPen(text_color or fg)
+            p.drawText(QRectF(x, y, tw, th), Qt.AlignmentFlag.AlignCenter, text)
+            return tw + 6
+
+        # Верхняя лента: режим, курс, ARM/DISARM, REC.
+        lx = pad
+        if hud_items.get("mode"):
+            lx += draw_badge(lx, pad, self._mode_label, accent)
+        if hud_items.get("arm_state"):
+            arm_txt = "ARMED" if self._armed else "DISARMED"
+            arm_col = QColor(c["hud_danger"] if self._armed else c["hud_ok"])
+            lx += draw_badge(lx, pad, arm_txt, arm_col)
+        if hud_items.get("rec_indicator") and self._recording:
+            draw_badge(lx, pad, "● REC", QColor(c["hud_danger"]))
+
+        # Правый верхний угол: курс и батарея.
+        rx_text = []
+        if hud_items.get("heading"):
+            yaw_deg = (tlm.yaw_cd / 100.0) if tlm else None
+            rx_text.append(f"HDG {yaw_deg:05.1f}°" if yaw_deg is not None else "HDG ---")
+        if hud_items.get("battery"):
+            batt_v = (tlm.batt_mv / 1000.0) if tlm else None
+            rx_text.append(f"{batt_v:.1f}V" if batt_v is not None else "--.-V")
+        if rx_text:
+            label = "  |  ".join(rx_text)
+            tw = p.fontMetrics().horizontalAdvance(label) + 14
+            draw_badge(w - pad - tw, pad, label, fg)
+
+        # Линия искусственного горизонта по roll/pitch.
+        if hud_items.get("horizon"):
+            roll = (tlm.roll_cd / 100.0) if tlm else 0.0
+            pitch = (tlm.pitch_cd / 100.0) if tlm else 0.0
+            p.save()
+            p.translate(w / 2.0, h / 2.0)
+            p.rotate(-roll)
+            dy = max(-h * 0.25, min(h * 0.25, pitch * 2.2))
+            p.setPen(QPen(accent, 1.8))
+            p.drawLine(QPointF(-85, dy), QPointF(-24, dy))
+            p.drawLine(QPointF(24, dy), QPointF(85, dy))
+            p.restore()
+
+        # Нижняя лента: высота и источник ввода.
+        by = h - pad - (p.fontMetrics().height() + 8)
+        if hud_items.get("altitude"):
+            alt_m = (tlm.alt_cm / 100.0) if tlm else None
+            alt_txt = f"ALT {alt_m:.2f} м" if alt_m is not None else "ALT --.-- м"
+            draw_badge(pad, by, alt_txt, fg)
+        if hud_items.get("input_source"):
+            src_txt = f"Ввод: {self._source_label}"
+            tw = p.fontMetrics().horizontalAdvance(src_txt) + 14
+            draw_badge(w - pad - tw, by, src_txt, accent)
+        p.restore()
+
+
+class TerminalWidget(QFrame):
+    """Панель встроенного терминала логов с фильтром уровней и очисткой."""
+
+    LEVEL_RANK = {"INFO": 0, "OK": 1, "WARN": 2, "ERR": 3}
+
+    def __init__(self, config: dict[str, Any], parent: QWidget | None = None) -> None:
+        """Создаёт панель лога согласно секции `terminal` из `config`."""
+        super().__init__(parent)
+        self.setObjectName("TerminalFrame")
+        self._config = config
+        self._entries: list[tuple[str, str, str]] = []
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        """Строит панель инструментов и текстовое поле лога."""
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 4, 6, 6)
+        root.setSpacing(4)
+
+        self._toolbar = QWidget()
+        tb = QHBoxLayout(self._toolbar)
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.setSpacing(6)
+        tb.addWidget(QLabel("Терминал / Журнал"))
+        tb.addStretch(1)
+        self._filter_combo = QComboBox()
+        self._filter_combo.addItems(["ALL", "INFO", "OK", "WARN", "ERR"])
+        default_flt = str(self._config["terminal"].get("default_level_filter", "ALL"))
+        idx = self._filter_combo.findText(default_flt)
+        self._filter_combo.setCurrentIndex(max(0, idx))
+        self._filter_combo.currentTextChanged.connect(self._render_all)
+        tb.addWidget(self._filter_combo)
+        self._clear_btn = QPushButton("Очистить")
+        self._clear_btn.clicked.connect(self.clear)
+        tb.addWidget(self._clear_btn)
+        self._toolbar.setVisible(bool(self._config["terminal"].get("show_toolbar", True)))
+        root.addWidget(self._toolbar)
+
+        self._view = QPlainTextEdit()
+        self._view.setObjectName("TerminalView")
+        self._view.setReadOnly(True)
+        self._view.setMaximumBlockCount(int(self._config["terminal"].get("max_lines", 400)))
+        root.addWidget(self._view)
+
+    def apply_config(self, config: dict[str, Any]) -> None:
+        """Обновляет параметры терминала после сохранения настроек."""
+        self._config = config
+        tcfg = config["terminal"]
+        self._toolbar.setVisible(bool(tcfg.get("show_toolbar", True)))
+        self._view.setMaximumBlockCount(int(tcfg.get("max_lines", 400)))
+        self.setVisible(bool(tcfg.get("visible", True)))
+        self._render_all()
+
+    def log(self, level: str, message: str) -> None:
+        """Добавляет запись в журнал с учётом фильтра и автопрокрутки."""
+        lvl = level.upper() if level.upper() in self.LEVEL_RANK else "INFO"
+        tcfg = self._config["terminal"]
+        fmt = str(tcfg.get("timestamp_format", "%H:%M:%S"))
+        ts = datetime.datetime.now().strftime(fmt)
+        self._entries.append((ts, lvl, str(message)))
+        max_lines = int(tcfg.get("max_lines", 400))
+        if len(self._entries) > max_lines:
+            self._entries = self._entries[-max_lines:]
+        if self._matches_filter(lvl):
+            self._view.appendPlainText(self._format_line(ts, lvl, str(message)))
+            if tcfg.get("auto_scroll", True):
+                sb = self._view.verticalScrollBar()
+                sb.setValue(sb.maximum())
+
+    def clear(self) -> None:
+        """Очищает буфер и поле журнала."""
+        self._entries.clear()
+        self._view.clear()
+
+    def _matches_filter(self, level: str) -> bool:
+        """Проверяет, проходит ли уровень сообщения через текущий фильтр."""
+        selected = self._filter_combo.currentText()
+        if selected == "ALL":
+            return True
+        return level == selected
+
+    def _format_line(self, ts: str, level: str, message: str) -> str:
+        """Форматирует одну строку журнала согласно настройкам."""
+        tcfg = self._config["terminal"]
+        parts: list[str] = []
+        if tcfg.get("show_timestamps", True):
+            parts.append(f"[{ts}]")
+        if tcfg.get("show_level", True):
+            parts.append(f"[{level}]")
+        parts.append(message)
+        return " ".join(parts)
+
+    def _render_all(self) -> None:
+        """Перерисовывает журнал целиком при смене фильтра."""
+        self._view.clear()
+        for ts, lvl, msg in self._entries:
+            if self._matches_filter(lvl):
+                self._view.appendPlainText(self._format_line(ts, lvl, msg))
+
+
+class SettingsDialog(QDialog):
+    """Окно редактирования настроек интерфейса, темы и канала связи."""
+
+    def __init__(self, config: dict[str, Any], config_path: Path | None, parent: QWidget | None = None) -> None:
+        """Создаёт диалог настроек на основе глубокой копии `config`."""
+        super().__init__(parent)
+        self.setWindowTitle("Настройки — Маша Т16")
+        self.setMinimumWidth(460)
+        self._config_path = config_path
+        import copy
+        self._cfg = copy.deepcopy(config)
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        """Собирает вкладки «Общее», «Сеть» и «Видео / Терминал»."""
+        root = QVBoxLayout(self)
+        tabs = QTabWidget()
+
+        # Вкладка «Общее»
+        tab_gen = QWidget()
+        fg = QFormLayout(tab_gen)
+        self._title_edit = QLineEdit(str(self._cfg["app"]["title"]))
+        self._sub_edit = QLineEdit(str(self._cfg["app"]["subtitle"]))
+        self._theme_combo = QComboBox()
+        for tkey, tval in self._cfg["themes"].items():
+            self._theme_combo.addItem(f"{tval.get('label', tkey)} ({tkey})", tkey)
+        idx = self._theme_combo.findData(self._cfg["active_theme"])
+        self._theme_combo.setCurrentIndex(max(0, idx))
+        self._cols_spin = QSpinBox()
+        self._cols_spin.setRange(1, 4)
+        self._cols_spin.setValue(int(self._cfg["controls"]["columns"]))
+        fg.addRow("Название пульта:", self._title_edit)
+        fg.addRow("Подзаголовок:", self._sub_edit)
+        fg.addRow("Тема оформления:", self._theme_combo)
+        fg.addRow("Колонок кнопок:", self._cols_spin)
+        tabs.addTab(tab_gen, "Общее")
+
+        # Вкладка «Сеть»
+        tab_net = QWidget()
+        fn = QFormLayout(tab_net)
+        net = self._cfg["network"]
+        self._host_edit = QLineEdit(str(net["target_host"]))
+        self._port_spin = QSpinBox()
+        self._port_spin.setRange(1, 65535)
+        self._port_spin.setValue(int(net["target_port"]))
+        self._local_port_spin = QSpinBox()
+        self._local_port_spin.setRange(0, 65535)
+        self._local_port_spin.setValue(int(net["local_port"]))
+        self._rate_spin = QDoubleSpinBox()
+        self._rate_spin.setRange(1.0, 100.0)
+        self._rate_spin.setValue(float(net["rate_hz"]))
+        self._stale_spin = QSpinBox()
+        self._stale_spin.setRange(100, 10000)
+        self._stale_spin.setValue(int(net["stale_ms"]))
+        fn.addRow("Адрес борта (WG):", self._host_edit)
+        fn.addRow("UDP-порт борта:", self._port_spin)
+        fn.addRow("Локальный UDP-порт:", self._local_port_spin)
+        fn.addRow("Частота отправки, Гц:", self._rate_spin)
+        fn.addRow("Таймаут связи, мс:", self._stale_spin)
+        tabs.addTab(tab_net, "Сеть")
+
+        # Вкладка «Видео / Терминал»
+        tab_vt = QWidget()
+        fv = QFormLayout(tab_vt)
+        self._hud_chk = QCheckBox("Показывать HUD поверх видео")
+        self._hud_chk.setChecked(bool(self._cfg["video"]["hud_enabled"]))
+        self._grid_chk = QCheckBox("Показывать сетку прицела")
+        self._grid_chk.setChecked(bool(self._cfg["video"]["show_grid"]))
+        self._term_chk = QCheckBox("Показывать нижний терминал")
+        self._term_chk.setChecked(bool(self._cfg["terminal"]["visible"]))
+        self._save_disk_chk = QCheckBox("Сохранить изменения в ui_config.json")
+        self._save_disk_chk.setChecked(self._config_path is not None)
+        fv.addRow(self._hud_chk)
+        fv.addRow(self._grid_chk)
+        fv.addRow(self._term_chk)
+        fv.addRow(self._save_disk_chk)
+        tabs.addTab(tab_vt, "Видео / Терминал")
+
+        root.addWidget(tabs)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def _on_accept(self) -> None:
+        """Проверяет поля, обновляет словарь настроек и при флаге сохраняет на диск."""
+        self._cfg["app"]["title"] = self._title_edit.text().strip() or "Маша Т16"
+        self._cfg["app"]["subtitle"] = self._sub_edit.text().strip()
+        self._cfg["active_theme"] = str(self._theme_combo.currentData())
+        self._cfg["controls"]["columns"] = int(self._cols_spin.value())
+        net = self._cfg["network"]
+        net["target_host"] = self._host_edit.text().strip()
+        net["target_port"] = int(self._port_spin.value())
+        net["local_port"] = int(self._local_port_spin.value())
+        net["rate_hz"] = float(self._rate_spin.value())
+        net["stale_ms"] = int(self._stale_spin.value())
+        self._cfg["video"]["hud_enabled"] = self._hud_chk.isChecked()
+        self._cfg["video"]["show_grid"] = self._grid_chk.isChecked()
+        self._cfg["terminal"]["visible"] = self._term_chk.isChecked()
+        try:
+            validate_ui_config(self._cfg)
+            if self._save_disk_chk.isChecked() and self._config_path is not None:
+                save_ui_config(self._cfg, self._config_path)
+        except (UiConfigError, OSError) as exc:
+            QMessageBox.critical(self, "Ошибка настроек", f"Не удалось применить настройки:\n{exc}")
+            return
+        self.accept()
+
+    def result_config(self) -> dict[str, Any]:
+        """Возвращает проверенную конфигурацию после нажатия «Сохранить»."""
+        return self._cfg
+
+
+class PilotMainWindow(QMainWindow):
+    """Главное окно пульта «Маша Т16» с безопасным ручным подключением."""
+
+    def __init__(
+        self,
+        config: dict[str, Any],
+        config_path: Path | None = None,
+        source: str | None = None,
+        device_index: int = 0,
+        target_host: str | None = None,
+        target_port: int | None = None,
+        local_port: int | None = None,
+        auto_connect: bool = False,
+    ) -> None:
+        """Инициализирует окно без автоподключения к борту по умолчанию."""
+        super().__init__()
+        self._config = config
+        self._config_path = config_path
+        self._device_index = device_index
+        self._override_host = target_host
+        self._override_port = target_port
+        self._override_local_port = local_port
+
+        self._session: GroundSession | None = None
+        self._inputs = None
+        self._kb_adapter: KeyboardAdapter | None = None
+        self._recording = False
+        self._esp_led_state = "off"
+        self._arm_confirm_until = 0.0
+        self._active_mode_id = MODE_STABILIZE
+        self._button_widgets: dict[str, QPushButton] = {}
+        self._button_defs: dict[str, dict[str, Any]] = {}
+        self._shortcuts: list[QShortcut] = []
+        self._status_labels: dict[str, QLabel] = {}
+        self._init_input(source or str(config["input"]["default_source"]))
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._on_tick)
+
+        self._build_layout()
+        self._apply_theme_and_geometry(initial=True)
+        self._rebuild_controls()
+        self._rebuild_status_bar()
+        self._update_connection_ui()
+        self._terminal.log(
+            "INFO",
+            f"Запущен интерфейс {config['app']['title']} {config['app']['version']} (без автоподключения).",
+        )
+        if auto_connect:
+            self.toggle_connection()
+
+    def _init_input(self, source: str) -> None:
+        """Создаёт менеджер ввода; при ошибке устройства безопасно падает на клавиатуру."""
+        try:
+            self._inputs = build_input_manager(source=source, device_index=self._device_index)
+        except Exception as exc:
+            self._inputs = build_input_manager(source="keyboard", device_index=0)
+            print(f"[pilot_gui] Fallback на keyboard: {exc}", file=sys.stderr)
+        adapters = getattr(self._inputs, "_adapters", {})
+        kb = adapters.get("keyboard")
+        self._kb_adapter = kb if isinstance(kb, KeyboardAdapter) else None
+
+    def _build_layout(self) -> None:
+        """Создаёт базовый каркас: шапка, сплиттер (видео+кнопки / терминал), статус-бар."""
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
+
+        # Шапка окна
+        self._header = QFrame()
+        self._header.setObjectName("HeaderBar")
+        hl = QHBoxLayout(self._header)
+        hl.setContentsMargins(10, 6, 10, 6)
+        hl.setSpacing(10)
+        self._logo = QuadLogoWidget(36, get_active_colors(self._config)["accent"])
+        hl.addWidget(self._logo)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(0)
+        self._title_lbl = QLabel()
+        self._sub_lbl = QLabel()
+        self._sub_lbl.setObjectName("MutedLabel")
+        title_box.addWidget(self._title_lbl)
+        title_box.addWidget(self._sub_lbl)
+        hl.addLayout(title_box)
+        hl.addStretch(1)
+        self._conn_btn = QPushButton()
+        self._conn_btn.setMinimumHeight(34)
+        self._conn_btn.clicked.connect(self.toggle_connection)
+        hl.addWidget(self._conn_btn)
+        root.addWidget(self._header)
+
+        # Вертикальный сплиттер: верхняя рабочая область + нижний терминал
+        self._vsplit = QSplitter(Qt.Orientation.Vertical)
+        top_box = QWidget()
+        top_layout = QHBoxLayout(top_box)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.setSpacing(6)
+
+        self._video_widget = VideoHudWidget(self._config)
+        self._controls_frame = QFrame()
+        self._controls_frame.setObjectName("ControlsPanel")
+        self._controls_outer = QVBoxLayout(self._controls_frame)
+        self._controls_outer.setContentsMargins(8, 8, 8, 8)
+        self._controls_outer.setSpacing(6)
+
+        # Кнопка E-STOP вверху правой панели (при включении в конфиге)
+        self._estop_btn = QPushButton()
+        self._estop_btn.setObjectName("EstopButton")
+        self._estop_btn.setMinimumHeight(40)
+        self._estop_btn.clicked.connect(self._on_estop)
+        self._controls_outer.addWidget(self._estop_btn)
+
+        self._controls_scroll = QScrollArea()
+        self._controls_scroll.setWidgetResizable(True)
+        self._controls_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._controls_inner = QWidget()
+        self._controls_inner_layout = QVBoxLayout(self._controls_inner)
+        self._controls_inner_layout.setContentsMargins(0, 0, 0, 0)
+        self._controls_inner_layout.setSpacing(6)
+        self._controls_scroll.setWidget(self._controls_inner)
+        self._controls_outer.addWidget(self._controls_scroll, 1)
+
+        top_layout.addWidget(self._video_widget, int(self._config["window"]["video_stretch"]))
+        top_layout.addWidget(self._controls_frame, int(self._config["window"]["controls_stretch"]))
+        self._vsplit.addWidget(top_box)
+
+        self._terminal = TerminalWidget(self._config)
+        self._vsplit.addWidget(self._terminal)
+        root.addWidget(self._vsplit, 1)
+
+        # Строка состояния
+        self._status_frame = QFrame()
+        self._status_frame.setObjectName("StatusBarFrame")
+        self._status_layout = QHBoxLayout(self._status_frame)
+        self._status_layout.setContentsMargins(10, 4, 10, 4)
+        self._status_layout.setSpacing(12)
+        root.addWidget(self._status_frame)
+
+    def _apply_theme_and_geometry(self, initial: bool = False) -> None:
+        """Применяет тему QSS, заголовки, логотип, размеры окна и терминала."""
+        cfg = self._config
+        c = get_active_colors(cfg)
+        self.setStyleSheet(build_stylesheet(cfg))
+        app_cfg = cfg["app"]
+        self.setWindowTitle(f"{app_cfg['title']} {app_cfg['version']}")
+        self._title_lbl.setText(f"{app_cfg['title']}  {app_cfg['version']}")
+        tfont = QFont(cfg["fonts"]["ui_family"], int(cfg["fonts"]["title_size"]), QFont.Weight.Bold)
+        self._title_lbl.setFont(tfont)
+        self._sub_lbl.setText(str(app_cfg["subtitle"]))
+        logo_cfg = app_cfg["logo"]
+        self._logo.setVisible(bool(logo_cfg["visible"]))
+        logo_color = c.get(str(logo_cfg.get("color_role", "accent")), c["accent"])
+        self._logo.apply_style(int(logo_cfg["size_px"]), logo_color)
+
+        wcfg = cfg["window"]
+        self.setMinimumSize(int(wcfg["min_width"]), int(wcfg["min_height"]))
+        if initial:
+            self.resize(int(wcfg["width"]), int(wcfg["height"]))
+            if wcfg.get("fullscreen_on_start"):
+                self.showFullScreen()
+        term_h = int(wcfg["terminal_height"])
+        self._terminal.setVisible(bool(cfg["terminal"]["visible"]))
+        if initial:
+            self._vsplit.setSizes([max(300, int(wcfg["height"]) - term_h - 110), term_h])
+        self._video_widget.apply_config(cfg)
+        self._video_widget.set_hud_enabled(bool(cfg["video"]["hud_enabled"]))
+        self._terminal.apply_config(cfg)
+
+    def _clear_layout(self, layout: Any) -> None:
+        """Аккуратно удаляет все дочерние виджеты и вложенные компоновки."""
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+            elif item.layout() is not None:
+                self._clear_layout(item.layout())
+
+    def _rebuild_controls(self) -> None:
+        """Пересобирает правую панель кнопок и горячие клавиши из `config['controls']`."""
+        for sc in self._shortcuts:
+            sc.setParent(None)
+            sc.deleteLater()
+        self._shortcuts.clear()
+        self._button_widgets.clear()
+        self._button_defs.clear()
+        self._clear_layout(self._controls_inner_layout)
+
+        ccfg = self._config["controls"]
+        self._estop_btn.setVisible(bool(ccfg.get("show_estop_bar", True)))
+        self._estop_btn.setText(str(ccfg.get("estop_label", "E-STOP")))
+        estop_key = str(ccfg.get("estop_shortcut", "")).strip()
+        if estop_key:
+            sc = QShortcut(QKeySequence(estop_key), self)
+            sc.activated.connect(self._on_estop)
+            self._shortcuts.append(sc)
+
+        cols = max(1, int(ccfg.get("columns", 2)))
+        min_h = int(ccfg.get("button_min_height_px", 40))
+        spacing = int(ccfg.get("button_spacing_px", 6))
+
+        for grp in ccfg.get("groups", []):
+            gid = str(grp["id"])
+            box = QGroupBox(str(grp["label"]))
+            grid = QGridLayout(box)
+            grid.setSpacing(spacing)
+            row = 0
+            col = 0
+            count_in_group = 0
+            for bdef in ccfg.get("buttons", []):
+                if str(bdef.get("group")) != gid or not bdef.get("visible", True):
+                    continue
+                bid = str(bdef["id"])
+                btn = QPushButton(str(bdef["label"]))
+                btn.setMinimumHeight(min_h)
+                btn.setEnabled(bool(bdef.get("enabled", True)))
+                btn.setToolTip(str(bdef.get("tooltip", "")))
+                btn.setProperty("role", str(bdef.get("color_role", "default")))
+                btn.clicked.connect(lambda _chk=False, b=bid: self._dispatch_button(b))
+                span = max(1, min(cols, int(bdef.get("span", 1))))
+                if col + span > cols:
+                    row += 1
+                    col = 0
+                grid.addWidget(btn, row, col, 1, span)
+                col += span
+                if col >= cols:
+                    row += 1
+                    col = 0
+                self._button_widgets[bid] = btn
+                self._button_defs[bid] = bdef
+                sc_str = str(bdef.get("shortcut", "")).strip()
+                if sc_str:
+                    sc = QShortcut(QKeySequence(sc_str), self)
+                    sc.activated.connect(lambda b=bid: self._dispatch_button(b))
+                    self._shortcuts.append(sc)
+                count_in_group += 1
+            if count_in_group > 0:
+                self._controls_inner_layout.addWidget(box)
+            else:
+                box.deleteLater()
+        self._controls_inner_layout.addStretch(1)
+        self._refresh_button_states()
+
+    def _rebuild_status_bar(self) -> None:
+        """Создаёт элементы нижней строки состояния по `config['status_bar']`."""
+        self._clear_layout(self._status_layout)
+        self._status_labels.clear()
+        scfg = self._config["status_bar"]
+        self._status_frame.setVisible(bool(scfg.get("visible", True)))
+        if scfg.get("show_channel_label", True):
+            ch_lbl = QLabel(str(scfg.get("channel_label", "Канал")))
+            ch_lbl.setObjectName("MutedLabel")
+            self._status_layout.addWidget(ch_lbl)
+        for item in scfg.get("items", []):
+            if not item.get("visible", True):
+                continue
+            iid = str(item["id"])
+            lbl = QLabel(f"{item['label']}: --")
+            self._status_layout.addWidget(lbl)
+            self._status_labels[iid] = lbl
+        self._status_layout.addStretch(1)
+
+    def _current_target(self) -> tuple[str, int, int, float]:
+        """Возвращает `(host, port, local_port, rate_hz)` с учётом CLI-переопределений."""
+        net = self._config["network"]
+        host = self._override_host or str(net["target_host"])
+        port = self._override_port if self._override_port is not None else int(net["target_port"])
+        lport = self._override_local_port if self._override_local_port is not None else int(net["local_port"])
+        rate = float(net["rate_hz"])
+        return host, port, lport, rate
+
+    def _is_armed(self) -> bool:
+        """Проверяет флаг ARMED из последней телеметрии."""
+        if self._session is None or self._session.metrics.last_tlm is None:
+            return False
+        return bool(self._session.metrics.last_tlm.flags & TLM_FLAG_ARMED)
+
+    def _is_online(self) -> bool:
+        """Возвращает True, если сессия активна и телеметрия не устарела."""
+        if self._session is None or self._session.metrics.last_tlm is None:
+            return False
+        stale_ms = float(self._config["network"]["stale_ms"])
+        age = self._session.metrics.tlm_age_ms()
+        return age is not None and age <= stale_ms
+
+    def toggle_connection(self) -> None:
+        """Подключает или отключает UDP-сессию `GroundSession` вручную."""
+        if self._session is not None:
+            self._timer.stop()
+            self._session.close()
+            self._session = None
+            self._arm_confirm_until = 0.0
+            self._terminal.log("INFO", "Канал отключён оператором.")
+            self._update_connection_ui()
+            self._refresh_button_states()
+            return
+
+        host, port, lport, rate_hz = self._current_target()
+        try:
+            self._session = GroundSession(
+                target_host=host,
+                target_port=port,
+                local_port=lport,
+                inputs=self._inputs,
+                rate_hz=rate_hz,
+            )
+        except Exception as exc:
+            self._session = None
+            self._terminal.log("ERR", f"Ошибка открытия UDP-сессии {host}:{port}: {exc}")
+            QMessageBox.warning(self, "Ошибка подключения", f"Не удалось открыть канал {host}:{port}:\n{exc}")
+            self._update_connection_ui()
+            return
+
+        interval_ms = max(10, int(round(1000.0 / max(1.0, rate_hz))))
+        self._timer.start(interval_ms)
+        self._terminal.log("OK", f"Открыта UDP-сессия → {host}:{port} (локальный порт {self._session.local_port}, {rate_hz:.1f} Гц).")
+        self._update_connection_ui()
+        self._refresh_button_states()
+
+    def _update_connection_ui(self) -> None:
+        """Обновляет вид кнопки подключения в шапке согласно состоянию связи."""
+        c = get_active_colors(self._config)
+        cb = self._config["connection_button"]
+        host, port, _lport, _rate = self._current_target()
+        addr = f" ({host}:{port})" if cb.get("show_address", True) else ""
+        online = self._is_online()
+        dot = "● " if cb.get("show_dot", True) else ""
+        if self._session is None:
+            text = f"{dot}{cb['offline_text']}{addr}"
+            fg, bg, border = c["status_offline"], c["status_offline_bg"], c["status_offline"]
+        elif online:
+            text = f"{dot}{cb['online_text']}{addr}"
+            fg, bg, border = c["status_online"], c["status_online_bg"], c["status_online"]
+        else:
+            text = f"{dot}Ожидание{addr}"
+            fg, bg, border = c["arm_idle"], c["card_bg"], c["arm_idle"]
+        self._conn_btn.setText(text)
+        self._conn_btn.setStyleSheet(
+            f"color: {fg}; background-color: {bg}; border: 1px solid {border}; font-weight: 700; padding: 4px 12px;"
+        )
+
+    def _refresh_button_states(self) -> None:
+        """Обновляет подсветку активного режима, ARM-кнопки и блокировок при ARMED."""
+        armed = self._is_armed()
+        now = time.monotonic()
+        for bid, btn in self._button_widgets.items():
+            bdef = self._button_defs[bid]
+            action = str(bdef.get("action", ""))
+            locked = bool(bdef.get("lock_when_armed", False)) and armed
+            btn.setEnabled(bool(bdef.get("enabled", True)) and not locked)
+            if action == "set_mode":
+                mid = MODE_NAME_TO_ID.get(str(bdef.get("param", "")), -1)
+                btn.setProperty("active", "true" if mid == self._active_mode_id else "false")
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+            elif action == "arm_toggle":
+                if armed:
+                    btn.setText("DISARM")
+                    btn.setProperty("role", "armed")
+                elif now < self._arm_confirm_until:
+                    btn.setText("ПОДТВЕРДИТЬ ARM")
+                    btn.setProperty("role", "danger")
+                else:
+                    btn.setText(str(bdef["label"]))
+                    btn.setProperty("role", str(bdef.get("color_role", "warn")))
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+    def _dispatch_button(self, bid: str) -> None:
+        """Выполняет действие кнопки правой панели по её описанию из `ui_config.json`."""
+        bdef = self._button_defs.get(bid)
+        if not bdef:
+            return
+        action = str(bdef.get("action", ""))
+        param = str(bdef.get("param", ""))
+        if action == "arm_toggle":
+            self._on_arm_toggle()
+        elif action == "set_mode":
+            self._on_set_mode(param)
+        elif action == "cycle_input":
+            self._on_cycle_input()
+        elif action == "toggle_hud":
+            self._video_widget.set_hud_enabled(not self._video_widget.hud_enabled())
+            self._terminal.log("INFO", f"HUD {'включён' if self._video_widget.hud_enabled() else 'скрыт'}.")
+        elif action == "toggle_record":
+            self._recording = not self._recording
+            self._terminal.log("INFO", f"Запись видео (заготовка): {'СТАРТ' if self._recording else 'СТОП'}.")
+        elif action == "screenshot":
+            self._terminal.log("INFO", "Скриншот (заготовка): видеопоток ещё не подключён.")
+        elif action == "esp_led":
+            order = ["off", "green", "yellow"]
+            self._esp_led_state = order[(order.index(self._esp_led_state) + 1) % len(order)]
+            self._terminal.log("INFO", f"Светофор ESP32 (заготовка): {self._esp_led_state}.")
+        elif action == "reset_trim":
+            if self._kb_adapter is not None:
+                self._kb_adapter.reset()
+            self._terminal.log("OK", "Программный ввод сброшен в нейтраль.")
+        elif action == "open_settings":
+            self._open_settings()
+        elif action == "reserved":
+            self._terminal.log("INFO", f"Резервный слот «{bdef['label']}» ({param}) пока не назначен.")
+        else:
+            self._terminal.log("WARN", f"Неизвестное действие кнопки: {action}")
+        self._refresh_button_states()
+
+    def _on_arm_toggle(self) -> None:
+        """Двухшаговый запрос ARM (окно подтверждения 3 с) или немедленный DISARM."""
+        if self._kb_adapter is None:
+            self._terminal.log("WARN", "Команда ARM/DISARM через GUI доступна для keyboard-адаптера.")
+            return
+        if self._is_armed():
+            self._kb_adapter.handle_key("x")
+            self._arm_confirm_until = 0.0
+            self._terminal.log("WARN", "Отправлен запрос DISARM.")
+            return
+        now = time.monotonic()
+        if now < self._arm_confirm_until:
+            self._arm_confirm_until = 0.0
+            self._kb_adapter.handle_key("g")
+            self._terminal.log("WARN", "Подтверждён запрос ARM (отправлена пара F→G в адаптер).")
+        else:
+            self._arm_confirm_until = now + 3.0
+            self._kb_adapter.handle_key("f")
+            self._terminal.log("WARN", "ARM взведён: подтвердите повторным нажатием в течение 3 с.")
+
+    def _on_set_mode(self, mode_name: str) -> None:
+        """Переключает целевой полётный режим (если известен его ID)."""
+        mid = MODE_NAME_TO_ID.get(mode_name)
+        if mid is None:
+            self._terminal.log("WARN", f"Неизвестный режим полёта: {mode_name}")
+            return
+        self._active_mode_id = mid
+        key_map = {MODE_STABILIZE: "1", MODE_ALT_HOLD: "2", MODE_GUIDED_NOGPS: "3", MODE_LAND: "4"}
+        if self._kb_adapter is not None and mid in key_map:
+            self._kb_adapter.handle_key(key_map[mid])
+        self._terminal.log("INFO", f"Запрошен режим: {mode_name} ({mid}).")
+
+    def _on_cycle_input(self) -> None:
+        """Переключает активный источник ввода с блокировкой при ARMED."""
+        if self._inputs is None:
+            return
+        sources = self._inputs.available_sources
+        if not sources:
+            self._terminal.log("WARN", "Нет доступных источников ввода.")
+            return
+        cur = self._inputs.active_source
+        nxt = sources[(sources.index(cur) + 1) % len(sources)] if cur in sources else sources[0]
+        try:
+            self._inputs.switch_source(nxt, armed=self._is_armed(), allow_in_flight=False)
+            self._terminal.log("OK", f"Источник ввода переключён: {cur} → {nxt}.")
+        except InputError as exc:
+            self._terminal.log("WARN", f"Переключение ввода заблокировано: {exc}")
+
+    def _on_estop(self) -> None:
+        """Аварийный стоп: немедленный сброс тяги/флаг ESTOP."""
+        if self._kb_adapter is not None:
+            self._kb_adapter.handle_key("space")
+        self._arm_confirm_until = 0.0
+        self._terminal.log("ERR", "АВАРИЙНЫЙ СТОП (E-STOP) активирован оператором!")
+
+    def _open_settings(self) -> None:
+        """Открывает диалог настроек и применяет изменения без перезапуска."""
+        dlg = SettingsDialog(self._config, self._config_path, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._config = dlg.result_config()
+            self._apply_theme_and_geometry(initial=False)
+            self._rebuild_controls()
+            self._rebuild_status_bar()
+            self._update_connection_ui()
+            self._terminal.log("OK", "Настройки применены.")
+
+    def _on_tick(self) -> None:
+        """Периодический шаг UDP-сессии и обновление HUD/статус-бара."""
+        if self._session is None:
+            return
+        try:
+            self._session.step()
+        except Exception as exc:
+            self._terminal.log("ERR", f"Сбой шага сессии: {exc}")
+            return
+        tlm = self._session.metrics.last_tlm
+        if tlm is not None and tlm.mode_id in MODE_NAMES:
+            self._active_mode_id = tlm.mode_id
+        self._video_widget.update_state(
+            telemetry=tlm,
+            mode_label=MODE_NAMES.get(self._active_mode_id, str(self._active_mode_id)),
+            source_label=self._inputs.active_source if self._inputs else "none",
+            armed=self._is_armed(),
+            recording=self._recording,
+            online=self._is_online(),
+        )
+        self._update_connection_ui()
+        self._update_status_bar()
+        self._refresh_button_states()
+
+    def _update_status_bar(self) -> None:
+        """Обновляет значения телеметрии и метрик связи в строке состояния."""
+        tlm = self._session.metrics.last_tlm if self._session else None
+        rtt = self._session.metrics.rtt_ms if self._session else None
+        loss = self._session.tlm_loss_pct() if self._session else None
+        items = {str(it["id"]): str(it["label"]) for it in self._config["status_bar"].get("items", [])}
+        values: dict[str, str] = {
+            "rtt": f"{rtt:.1f} мс" if rtt is not None else "--",
+            "loss": f"{loss:.1f}%" if loss is not None else "--",
+            "fc": ("OK" if (tlm.flags & TLM_FLAG_FC_OK) else "НЕТ") if tlm else "--",
+            "battery": f"{tlm.batt_mv / 1000.0:.2f} В" if tlm else "--",
+            "opi_temp": f"{tlm.opi_temp_c10 / 10.0:.1f} °C" if tlm else "--",
+            "watchdog": ("СРАБ." if (tlm.flags & TLM_FLAG_WATCHDOG) else "OK") if tlm else "--",
+            "video": ("OK" if (tlm.flags & TLM_FLAG_VIDEO_OK) else "НЕТ") if tlm else "--",
+            "input": self._inputs.active_source if self._inputs else "--",
+        }
+        for iid, lbl in self._status_labels.items():
+            lbl.setText(f"{items.get(iid, iid)}: {values.get(iid, '--')}")
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Передаёт нажатия клавиш управления клавиатурному адаптеру."""
+        if self._kb_adapter is not None and not event.isAutoRepeat():
+            qt_map = {
+                Qt.Key.Key_Left: "left",
+                Qt.Key.Key_Right: "right",
+                Qt.Key.Key_Up: "up",
+                Qt.Key.Key_Down: "down",
+                Qt.Key.Key_Space: "space",
+            }
+            mapped = qt_map.get(event.key())
+            if mapped is None:
+                txt = event.text().lower()
+                # Клавиши f/g (ARM) и x (DISARM) намеренно доступны и через кнопки.
+                if txt in ("w", "s", "a", "d", "i", "k", "c"):
+                    mapped = txt
+            if mapped is not None:
+                self._kb_adapter.handle_key(mapped)
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        """Безопасно останавливает таймер и закрывает UDP-сокет при закрытии окна."""
+        self._timer.stop()
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+        super().closeEvent(event)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Разбирает аргументы командной строки графического пульта."""
+    parser = argparse.ArgumentParser(description="Графический пульт пилота «Маша Т16» (PySide6)")
+    parser.add_argument("--config", type=Path, default=None, help="Путь к ui_config.json")
+    parser.add_argument("--source", type=str, default=None, help="Источник ввода: keyboard/gamepad/rc_usb")
+    parser.add_argument("--device-index", type=int, default=0, help="Индекс HID-устройства")
+    parser.add_argument("--host", type=str, default=None, help="Переопределить адрес борта")
+    parser.add_argument("--port", type=int, default=None, help="Переопределить UDP-порт борта")
+    parser.add_argument("--local-port", type=int, default=None, help="Переопределить локальный UDP-порт")
+    parser.add_argument("--auto-connect", action="store_true", help="Подключиться сразу после запуска")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Точка входа графического пульта `python3 -m remote.pilot_gui`."""
+    args = parse_args(argv)
+    cfg_path = args.config or (Path(__file__).with_name("ui_config.json"))
+    config = load_ui_config(cfg_path)
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = PilotMainWindow(
+        config=config,
+        config_path=cfg_path,
+        source=args.source,
+        device_index=args.device_index,
+        target_host=args.host,
+        target_port=args.port,
+        local_port=args.local_port,
+        auto_connect=args.auto_connect,
+    )
+    win.show()
+    return int(app.exec())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

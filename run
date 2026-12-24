@@ -967,13 +967,19 @@ case "${ACTION}" in
         run_logged bash -c 'set -euo pipefail; echo "[WG] Установка wireguard-tools на ПК (нужен sudo)..."; sudo apt-get update && sudo apt-get install -y wireguard-tools'
         ;;
     wg-up-pc)
-        run_logged bash -c 'set -euo pipefail; CONF="${1:-'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf}"; test -f "$CONF" || { echo "[ОШИБКА] Нет файла $CONF"; exit 1; }; echo "[WG] Поднятие туннеля $CONF..."; sudo wg-quick up "$CONF"' -- "$@"
+        run_logged bash -c 'set -euo pipefail; CONF="${1:-'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf}"; test -f "$CONF" || { echo "[ОШИБКА] Нет файла $CONF"; exit 1; }; echo "[WG] Поднятие туннеля $CONF..."; sudo /usr/bin/wg-quick up "$CONF"' -- "$@"
         ;;
     wg-down-pc)
-        run_logged bash -c 'set -euo pipefail; CONF="${1:-'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf}"; test -f "$CONF" || { echo "[ОШИБКА] Нет файла $CONF"; exit 1; }; echo "[WG] Остановка туннеля $CONF..."; sudo wg-quick down "$CONF"' -- "$@"
+        run_logged bash -c 'set -euo pipefail; CONF="${1:-'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf}"; test -f "$CONF" || { echo "[ОШИБКА] Нет файла $CONF"; exit 1; }; echo "[WG] Остановка туннеля $CONF..."; sudo /usr/bin/wg-quick down "$CONF"' -- "$@"
         ;;
     wg-status-pc)
-        run_logged sudo wg show
+        run_logged sudo /usr/bin/wg show
+        ;;
+    wg-route-vps)
+        run_logged bash -c 'set -euo pipefail; WG_CONF="'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf"; VPS_IP="${1:-$(awk -F"[= :]+" "/^Endpoint/{print \$2; exit}" "$WG_CONF" 2>/dev/null || true)}"; test -n "${VPS_IP}" || { echo "[ОШИБКА] Укажи VPS_IP первым аргументом или проверь $WG_CONF"; exit 1; }; GW="${2:-$(ip -4 route show default | awk "/default/{print \$3; exit}")}"; IFACE="${3:-$(ip -4 route show default | awk "/default/{print \$5; exit}")}"; test -n "${GW}" && test -n "${IFACE}" || { echo "[ОШИБКА] Не удалось определить шлюз/интерфейс по умолчанию"; exit 1; }; echo "[WG] Маршрут ${VPS_IP}/32 мимо happ-xray через ${GW} (${IFACE})..."; sudo ip route replace "${VPS_IP}/32" via "${GW}" dev "${IFACE}"; ip route get "${VPS_IP}"' -- "$@"
+        ;;
+    wg-unroute-vps)
+        run_logged bash -c 'set -euo pipefail; WG_CONF="'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf"; VPS_IP="${1:-$(awk -F"[= :]+" "/^Endpoint/{print \$2; exit}" "$WG_CONF" 2>/dev/null || true)}"; test -n "${VPS_IP}" || { echo "[ОШИБКА] Укажи VPS_IP первым аргументом или проверь $WG_CONF"; exit 1; }; echo "[WG] Удаление временного маршрута ${VPS_IP}/32..."; sudo ip route del "${VPS_IP}/32" || true; ip route get "${VPS_IP}"' -- "$@"
         ;;
     help|-h|--help)
         run_logged show_help
