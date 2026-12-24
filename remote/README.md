@@ -11,8 +11,9 @@
 - `profiles/` — шаблоны JSON-профилей (`default_keyboard.json`, `default_gamepad.json`, `default_rc_usb.json`).
 - `ground_app.py` — пульт пилота на ПК с `curses` HUD (связь, `RTT`, потери, возраст телеметрии, `АКБ`, `OPi5`, активный источник).
 - `ui_config.py` / `ui_config.json` — единый JSON-конфиг тем, шрифтов, сетки кнопок, HUD, терминала и сети для графического пульта с валидацией.
-- `pilot_gui.py` — графический пульт пилота «Маша Т16» на `PySide6` (по умолчанию БЕЗ автоподключения; логотип, кнопка связи, видео-заглушка с авиационным HUD, настраиваемая панель кнопок, двухшаговый `ARM` `F → G`, `E-STOP`, терминал с фильтром, строка состояния, редактор настроек; единый лаунчер в корне: [`../start_pilot.sh`](../start_pilot.sh)).
-- `test_ui_config.py` / `test_pilot_gui.py` — юнит- и offscreen smoke-тесты конфига и GUI.
+- `pilot_gui.py` — графический пульт пилота «Маша Т16» на `PySide6` (по умолчанию БЕЗ автоподключения; логотип, кнопка связи, видео с авиационным HUD, настраиваемая панель кнопок, двухшаговый `ARM` `F → G`, `E-STOP`, терминал с фильтром, строка состояния, сохранение скриншотов в `logs/screenshots/`, редактор настроек; единый лаунчер в корне: [`../start_pilot.sh`](../start_pilot.sh)).
+- `video_tx.py` / `video_rx.py` — передатчик и приёмник видео `H.264/MPEG-TS` по UDP (`pkt_size=1128` под `MTU=1280` `WireGuard`, профили `ppp` `320×240 @ 8 fps ~55 кбит/с` и `lte` `320×240 @ 15 fps 240 кбит/с`, фоновое декодирование `ffmpeg` в `RGB24` без накопления очереди).
+- `test_ui_config.py` / `test_pilot_gui.py` — юнит- и offscreen smoke-тесты конфига, GUI и видео-loopback.
 - `drone_agent.py` — бортовой агент (`UDP ↔ MAVLink2`, `source_system=255` под `MAV_GCS_SYSID=255`, watchdog `0.8 с` `release`/`neutral`/`land`, защита `ARM` при газе `> 5%`, `--dry-run`, `--selftest`).
 - `test_remote.py` — юнит-тесты и локальный UDP loopback-тест (`14/14 OK`).
 - `test_sitl_lte.py` — сквозной прогон в `ArduCopter SITL 4.7.1` (`normal` и `lte` с задержкой `75±20 мс` в сторону и `8%` потерь; `all_passed=True`).
@@ -22,6 +23,10 @@
 ./start_pilot.sh --check
 ./start_pilot.sh --test
 ./start_pilot.sh
+python3 -m remote.video_tx --selftest
+python3 -m remote.video_rx --selftest
+# На OPi5 для передачи видео с Brio 90 на ПК (через WireGuard):
+# python3 -m remote.video_tx --device /dev/video0 --host 10.77.0.3 --port 14610 --profile ppp
 python3 -m unittest remote/test_remote.py -v
 python3 remote/ground_app.py --selftest
 python3 remote/drone_agent.py --selftest

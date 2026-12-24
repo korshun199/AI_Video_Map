@@ -23,6 +23,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QImage,
     QKeyEvent,
     QPainter,
     QPen,
@@ -79,6 +80,7 @@ from remote.ui_config import (
     save_ui_config,
     validate_ui_config,
 )
+from remote.video_rx import UdpVideoReceiver
 
 # Соответствие строкового имени режима из ui_config его числовому ID в MAVLink/протоколе.
 MODE_NAME_TO_ID: dict[str, int] = {
@@ -258,8 +260,24 @@ class VideoHudWidget(QWidget):
         self._armed = False
         self._recording = False
         self._online = False
+        self._frame: QImage | None = None
         self.setMinimumSize(360, 240)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_frame(self, width: int, height: int, rgb_bytes: bytes) -> None:
+        """Обновляет последний полученный кадр видеопотока и перерисовывает виджет."""
+        img = QImage(rgb_bytes, width, height, width * 3, QImage.Format.Format_RGB888)
+        self._frame = img.copy()
+        self.update()
+
+    def clear_frame(self) -> None:
+        """Сбрасывает текущий видеокадр обратно к заглушке."""
+        self._frame = None
+        self.update()
+
+    def current_frame(self) -> QImage | None:
+        """Возвращает копию последнего видеокадра для сохранения скриншота."""
+        return self._frame.copy() if self._frame is not None else None
 
     def apply_config(self, config: dict[str, Any]) -> None:
         """Применяет новую конфигурацию оформления и параметров HUD."""
@@ -306,27 +324,36 @@ class VideoHudWidget(QWidget):
         rect = self.rect()
         p.fillRect(rect, QColor(c["video_bg"]))
 
-        # Лёгкая сетка-перекрестие на фоне видео.
-        if vcfg.get("show_grid"):
-            grid_color = QColor(c["border"])
-            grid_color.setAlpha(70)
-            p.setPen(QPen(grid_color, 1))
-            w, h = rect.width(), rect.height()
-            p.drawLine(w // 2, 0, w // 2, h)
-            p.drawLine(0, h // 2, w, h // 2)
-            p.drawEllipse(QPointF(w / 2.0, h / 2.0), min(w, h) * 0.12, min(w, h) * 0.12)
+        # Если есть живой кадр — рисуем с сохранением пропорций, иначе сетку и заглушку.
+        if self._frame is not None and not self._frame.isNull():
+            scaled = self._frame.scaled(
+                rect.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            x = (rect.width() - scaled.width()) // 2
+            y = (rect.height() - scaled.height()) // 2
+            p.drawImage(x, y, scaled)
+        else:
+            if vcfg.get("show_grid"):
+                grid_color = QColor(c["border"])
+                grid_color.setAlpha(70)
+                p.setPen(QPen(grid_color, 1))
+                w, h = rect.width(), rect.height()
+                p.drawLine(w // 2, 0, w // 2, h)
+                p.drawLine(0, h // 2, w, h // 2)
+                p.drawEllipse(QPointF(w / 2.0, h / 2.0), min(w, h) * 0.12, min(w, h) * 0.12)
 
-        # Заглушка, пока нет живого видеопотока.
-        p.setPen(QColor(c["text_muted"]))
-        title_font = QFont(self._config["fonts"]["ui_family"], max(12, hud_size + 4), QFont.Weight.Bold)
-        sub_font = QFont(self._config["fonts"]["ui_family"], max(9, hud_size - 1))
-        p.setFont(title_font)
-        title_rect = QRectF(0, rect.height() * 0.38, rect.width(), 34)
-        p.drawText(title_rect, Qt.AlignmentFlag.AlignCenter, str(vcfg["placeholder_title"]))
-        p.setFont(sub_font)
-        sub_rect = QRectF(0, rect.height() * 0.38 + 34, rect.width(), 24)
-        status_note = str(vcfg["default_stream_label"]) if not self._online else "Ожидание RTP/H.264"
-        p.drawText(sub_rect, Qt.AlignmentFlag.AlignCenter, f"{vcfg['placeholder_subtitle']} • {status_note}")
+            p.setPen(QColor(c["text_muted"]))
+            title_font = QFont(self._config["fonts"]["ui_family"], max(12, hud_size + 4), QFont.Weight.Bold)
+            sub_font = QFont(self._config["fonts"]["ui_family"], max(9, hud_size - 1))
+            p.setFont(title_font)
+            title_rect = QRectF(0, rect.height() * 0.38, rect.width(), 34)
+            p.drawText(title_rect, Qt.AlignmentFlag.AlignCenter, str(vcfg["placeholder_title"]))
+            p.setFont(sub_font)
+            sub_rect = QRectF(0, rect.height() * 0.38 + 34, rect.width(), 24)
+            status_note = str(vcfg["default_stream_label"]) if not self._online else "Ожидание H.264 UDP"
+            p.drawText(sub_rect, Qt.AlignmentFlag.AlignCenter, f"{vcfg['placeholder_subtitle']} • {status_note}")
 
         if not self._hud_enabled:
             return
@@ -653,6 +680,8 @@ class PilotMainWindow(QMainWindow):
         self._override_local_port = local_port
 
         self._session: GroundSession | None = None
+        self._video_rx: UdpVideoReceiver | None = None
+        self._last_frame_seq: int = 0
         self._inputs = None
         self._kb_adapter: KeyboardAdapter | None = None
         self._recording = False
@@ -920,6 +949,7 @@ class PilotMainWindow(QMainWindow):
         """Подключает или отключает UDP-сессию `GroundSession` вручную."""
         if self._session is not None:
             self._timer.stop()
+            self._stop_video_rx()
             self._session.close()
             self._session = None
             self._arm_confirm_until = 0.0
@@ -944,11 +974,32 @@ class PilotMainWindow(QMainWindow):
             self._update_connection_ui()
             return
 
+        self._start_video_rx()
         interval_ms = max(10, int(round(1000.0 / max(1.0, rate_hz))))
         self._timer.start(interval_ms)
-        self._terminal.log("OK", f"Открыта UDP-сессия → {host}:{port} (локальный порт {self._session.local_port}, {rate_hz:.1f} Гц).")
+        vport = int(self._config["network"].get("video_port", 14610))
+        self._terminal.log(
+            "OK",
+            f"Открыта UDP-сессия → {host}:{port} (порт {self._session.local_port}, {rate_hz:.1f} Гц) + видео UDP :{vport}.",
+        )
         self._update_connection_ui()
         self._refresh_button_states()
+
+    def _start_video_rx(self) -> None:
+        """Запускает фоновый приёмник видеопотока на порту `network.video_port`."""
+        self._stop_video_rx()
+        vport = int(self._config["network"].get("video_port", 14610))
+        self._last_frame_seq = 0
+        self._video_rx = UdpVideoReceiver(port=vport, bind_host="0.0.0.0")
+        self._video_rx.start()
+
+    def _stop_video_rx(self) -> None:
+        """Останавливает фоновый приёмник видеопотока и очищает кадр."""
+        if self._video_rx is not None:
+            self._video_rx.stop()
+            self._video_rx = None
+        self._last_frame_seq = 0
+        self._video_widget.clear_frame()
 
     def _update_connection_ui(self) -> None:
         """Обновляет вид кнопки подключения в шапке согласно состоянию связи."""
@@ -1019,7 +1070,7 @@ class PilotMainWindow(QMainWindow):
             self._recording = not self._recording
             self._terminal.log("INFO", f"Запись видео (заготовка): {'СТАРТ' if self._recording else 'СТОП'}.")
         elif action == "screenshot":
-            self._terminal.log("INFO", "Скриншот (заготовка): видеопоток ещё не подключён.")
+            self._save_screenshot()
         elif action == "esp_led":
             order = ["off", "green", "yellow"]
             self._esp_led_state = order[(order.index(self._esp_led_state) + 1) % len(order)]
@@ -1102,8 +1153,29 @@ class PilotMainWindow(QMainWindow):
             self._update_connection_ui()
             self._terminal.log("OK", "Настройки применены.")
 
+    def _save_screenshot(self) -> None:
+        """Сохраняет текущий видеокадр (или область видео) в PNG внутри `logs/screenshots/`."""
+        shot_dir = Path(__file__).resolve().parent.parent / "logs" / "screenshots"
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = shot_dir / f"shot_{ts}.png"
+        frame = self._video_widget.current_frame()
+        if frame is not None and not frame.isNull():
+            ok = frame.save(str(out_path))
+        else:
+            ok = self._video_widget.grab().save(str(out_path))
+        if ok:
+            self._terminal.log("OK", f"Скриншот сохранён: {out_path}")
+        else:
+            self._terminal.log("ERR", f"Не удалось сохранить скриншот: {out_path}")
+
     def _on_tick(self) -> None:
-        """Периодический шаг UDP-сессии и обновление HUD/статус-бара."""
+        """Периодический шаг UDP-сессии и обновление видео/HUD/статус-бара."""
+        if self._video_rx is not None:
+            latest = self._video_rx.latest_frame()
+            if latest is not None and latest[0] != self._last_frame_seq:
+                self._last_frame_seq = latest[0]
+                self._video_widget.set_frame(latest[1], latest[2], latest[3])
         if self._session is None:
             return
         try:
@@ -1132,6 +1204,15 @@ class PilotMainWindow(QMainWindow):
         rtt = self._session.metrics.rtt_ms if self._session else None
         loss = self._session.tlm_loss_pct() if self._session else None
         items = {str(it["id"]): str(it["label"]) for it in self._config["status_bar"].get("items", [])}
+        video_status = ("OK" if (tlm.flags & TLM_FLAG_VIDEO_OK) else "НЕТ") if tlm else "--"
+        if self._video_rx is not None:
+            rx_cnt, rx_age, _ = self._video_rx.stats()
+            if rx_cnt > 0 and rx_age is not None and rx_age <= 2.5:
+                video_status = f"OK ({rx_cnt})"
+            elif rx_cnt > 0:
+                video_status = "ПАУЗА"
+            else:
+                video_status = "ОЖИД."
         values: dict[str, str] = {
             "rtt": f"{rtt:.1f} мс" if rtt is not None else "--",
             "loss": f"{loss:.1f}%" if loss is not None else "--",
@@ -1139,7 +1220,7 @@ class PilotMainWindow(QMainWindow):
             "battery": f"{tlm.batt_mv / 1000.0:.2f} В" if tlm else "--",
             "opi_temp": f"{tlm.opi_temp_c10 / 10.0:.1f} °C" if tlm else "--",
             "watchdog": ("СРАБ." if (tlm.flags & TLM_FLAG_WATCHDOG) else "OK") if tlm else "--",
-            "video": ("OK" if (tlm.flags & TLM_FLAG_VIDEO_OK) else "НЕТ") if tlm else "--",
+            "video": video_status,
             "input": self._inputs.active_source if self._inputs else "--",
         }
         for iid, lbl in self._status_labels.items():
@@ -1166,8 +1247,9 @@ class PilotMainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event: Any) -> None:
-        """Безопасно останавливает таймер и закрывает UDP-сокет при закрытии окна."""
+        """Безопасно останавливает таймер, приём видео и закрывает UDP-сокет."""
         self._timer.stop()
+        self._stop_video_rx()
         if self._session is not None:
             self._session.close()
             self._session = None

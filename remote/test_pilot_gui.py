@@ -104,6 +104,55 @@ class TestPilotGuiSmoke(unittest.TestCase):
         finally:
             win.close()
 
+    def test_video_loopback_renders_live_frame(self) -> None:
+        """Проверяет приём реального H.264/MPEG-TS потока и отрисовку кадра в окне."""
+        import subprocess
+        import sys
+        import time
+
+        cfg = copy.deepcopy(load_ui_config())
+        cfg["network"]["video_port"] = 14695
+        win = PilotMainWindow(
+            config=cfg,
+            config_path=None,
+            source="keyboard",
+            target_host="127.0.0.1",
+            target_port=14699,
+            local_port=0,
+            auto_connect=False,
+        )
+        tx = None
+        try:
+            win.toggle_connection()
+            tx = subprocess.Popen(
+                [
+                    sys.executable, "-m", "remote.video_tx",
+                    "--test-pattern", "--profile", "lte",
+                    "--host", "127.0.0.1", "--port", "14695", "--duration", "4.0",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                win._on_tick()
+                self._app.processEvents()
+                if win._video_widget.current_frame() is not None:
+                    break
+                time.sleep(0.05)
+
+            frame = win._video_widget.current_frame()
+            self.assertIsNotNone(frame, "Не получен ни один кадр видеопотока за 5 с")
+            self.assertEqual(frame.width(), 320)
+            self.assertEqual(frame.height(), 240)
+            pix = win.grab()
+            self.assertFalse(pix.isNull())
+        finally:
+            if tx is not None and tx.poll() is None:
+                tx.terminate()
+                tx.wait(timeout=2.0)
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
