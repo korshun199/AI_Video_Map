@@ -42,7 +42,9 @@ class TestPilotGuiSmoke(unittest.TestCase):
         win = self._make_window()
         try:
             self.assertIsNone(win._session)
-            self.assertEqual(len(win._button_widgets), 16)
+            expected_btns = sum(1 for b in win._config["controls"]["buttons"] if b.get("visible", True))
+            self.assertEqual(len(win._button_widgets), expected_btns)
+            self.assertIn("bench_test", win._button_widgets)
             self.assertIn("rtt", win._status_labels)
             self.assertIn("fc", win._status_labels)
             win.show()
@@ -151,6 +153,75 @@ class TestPilotGuiSmoke(unittest.TestCase):
             if tx is not None and tx.poll() is None:
                 tx.terminate()
                 tx.wait(timeout=2.0)
+            win.close()
+
+    def test_gyro_placeholder_and_test_bench_dialog(self) -> None:
+        """Проверяет статичный авиагоризонт без видео и предохранители окна ТЕСТ."""
+        from remote.protocol import SVC_CMD_DIAG_SENSORS, SVC_STATUS_OK, ServiceRespPacket
+
+        win = self._make_window()
+        try:
+            win.show()
+            self._app.processEvents()
+            # Отрисовка авиагоризонта без видеопотока (верх неба синий, низ земли коричневый).
+            gyro_img = win._video_widget.grab().toImage()
+            self.assertFalse(gyro_img.isNull())
+            sky = gyro_img.pixelColor(gyro_img.width() // 2, int(gyro_img.height() * 0.30))
+            gnd = gyro_img.pixelColor(gyro_img.width() // 2, int(gyro_img.height() * 0.68))
+            self.assertGreater(sky.blue(), sky.red())
+            self.assertGreater(gnd.red(), gnd.blue())
+
+            # Кнопка ТЕСТ открывает отдельное окно с защитой моторов.
+            win._dispatch_button("bench_test")
+            self._app.processEvents()
+            dlg = win._test_dialog
+            self.assertIsNotNone(dlg)
+            self.assertTrue(dlg.isVisible())
+            for m in (1, 2, 3, 4):
+                self.assertFalse(dlg._motor_btns[m].isEnabled())
+
+            # При открытой сессии, но без ответа drone_agent — жёлтый статус ожидания и моторы заблокированы.
+            dlg.update_live_state(online=False, fc_ok=False, armed=False, session_open=True)
+            self.assertIn("Ожидание ответа drone_agent", dlg._hdr_banner.text())
+            for m in (1, 2, 3, 4):
+                self.assertFalse(dlg._motor_btns[m].isEnabled())
+
+            # Без галочки снятия пропеллеров кнопки заблокированы даже при связи и DISARM.
+            dlg.update_live_state(online=True, fc_ok=True, armed=False)
+            for m in (1, 2, 3, 4):
+                self.assertFalse(dlg._motor_btns[m].isEnabled())
+
+            # После подтверждения снятия винтов при DISARM кнопки активны.
+            dlg._chk_no_props.setChecked(True)
+            for m in (1, 2, 3, 4):
+                self.assertTrue(dlg._motor_btns[m].isEnabled())
+
+            # При ARMED кнопки мгновенно блокируются.
+            dlg.update_live_state(online=True, fc_ok=True, armed=True)
+            for m in (1, 2, 3, 4):
+                self.assertFalse(dlg._motor_btns[m].isEnabled())
+
+            dlg.update_live_state(online=True, fc_ok=True, armed=False)
+            dlg.apply_service_response(
+                ServiceRespPacket(
+                    seq=1,
+                    req_seq=1,
+                    cmd=SVC_CMD_DIAG_SENSORS,
+                    status=SVC_STATUS_OK,
+                    data={
+                        "fc": {"ok": True, "arm": False, "mode": "STABILIZE", "v": 22.58, "a": 0.1},
+                        "opi": {"t": 34.2, "cam": True},
+                        "sens": {"gyro": "ok", "acc": "ok", "mag": "ok", "baro": "ok", "ahrs": "ok", "prearm": "ok"},
+                        "rc": {"n": 16, "rssi": 255, "ch": [1500, 1500, 999, 1500]},
+                        "frame": {"cls": 1, "type": 12, "pwm": 5, "srv": [33, 34, 35, 36]},
+                        "note": "",
+                    },
+                )
+            )
+            self.assertEqual(dlg._sensor_cards["gyro"].text(), "ОК")
+            self.assertEqual(dlg._sensor_cards["cam"].text(), "найдена")
+            self.assertFalse(dlg.grab().isNull())
+        finally:
             win.close()
 
 

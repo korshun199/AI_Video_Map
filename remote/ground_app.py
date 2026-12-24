@@ -38,6 +38,9 @@ from remote.ground_inputs import (
 )
 from remote.protocol import (
     MODE_NAMES,
+    SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_MOTOR_STOP,
+    SVC_CMD_MOTOR_TEST,
     TLM_FLAG_ARMED,
     TLM_FLAG_FC_OK,
     TLM_FLAG_VIDEO_OK,
@@ -45,6 +48,8 @@ from remote.protocol import (
     PingPacket,
     ProtocolError,
     SequenceTracker,
+    ServiceReqPacket,
+    ServiceRespPacket,
     TelemetryPacket,
     decode_packet,
 )
@@ -109,7 +114,9 @@ class GroundSession:
         # Счётчики последовательности и качества канала.
         self._ctrl_seq = 0
         self._ping_seq = 0
+        self._svc_seq = 0
         self._tlm_tracker = SequenceTracker()
+        self._svc_responses: list[ServiceRespPacket] = []
         self._last_ping_time = 0.0
         self._last_step_time = time.monotonic()
         self.metrics = LinkMetrics()
@@ -156,6 +163,10 @@ class GroundSession:
                 rtt = (now_ms - pkt.ts_mono_ms) & 0xFFFFFFFF
                 if rtt < 10000:
                     self.metrics.rtt_ms = float(rtt)
+            elif isinstance(pkt, ServiceRespPacket):
+                self._svc_responses.append(pkt)
+                if len(self._svc_responses) > 32:
+                    self._svc_responses.pop(0)
 
     def step(self) -> ControlState:
         """Выполняет один такт цикла: опрос ввода -> отправка UDP -> разбор RX."""
@@ -198,6 +209,39 @@ class GroundSession:
     def tlm_loss_pct(self) -> int:
         """Возвращает оценку потерь входящей телеметрии в процентах."""
         return self._tlm_tracker.loss_percent()
+
+    def send_service_request(self, cmd: int, arg1: int = 0, arg2: int = 0, arg3: int = 0) -> int:
+        """Отправляет сервисный запрос диагностики/теста на борт и возвращает seq."""
+        self._svc_seq = (self._svc_seq + 1) & 0xFFFFFFFF
+        pkt = ServiceReqPacket(
+            seq=self._svc_seq,
+            ts_mono_ms=monotonic_ms(),
+            cmd=cmd,
+            arg1=arg1,
+            arg2=arg2,
+            arg3=arg3,
+        )
+        self.sock.sendto(pkt.to_bytes(), self.target)
+        return self._svc_seq
+
+    def send_diag_sensors(self) -> int:
+        """Запрашивает диагностику всех датчиков и оборудования на БК."""
+        return self.send_service_request(SVC_CMD_DIAG_SENSORS)
+
+    def send_motor_test(self, motor: int, pct: int, duration_s: float) -> int:
+        """Запрашивает безопасный ограниченный тест одного двигателя."""
+        dsec = int(round(duration_s * 10.0))
+        return self.send_service_request(SVC_CMD_MOTOR_TEST, arg1=motor, arg2=pct, arg3=dsec)
+
+    def send_motor_stop(self) -> int:
+        """Отправляет команду остановки моторного теста."""
+        return self.send_service_request(SVC_CMD_MOTOR_STOP)
+
+    def pop_service_responses(self) -> list[ServiceRespPacket]:
+        """Возвращает и очищает буфер полученных сервисных ответов."""
+        out = list(self._svc_responses)
+        self._svc_responses.clear()
+        return out
 
 
 def build_input_manager(

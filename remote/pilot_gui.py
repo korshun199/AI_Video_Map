@@ -25,7 +25,9 @@ from PySide6.QtGui import (
     QFont,
     QImage,
     QKeyEvent,
+    QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
     QShortcut,
@@ -66,12 +68,19 @@ from remote.protocol import (
     MODE_LAND,
     MODE_NAMES,
     MODE_STABILIZE,
+    SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_MOTOR_STOP,
+    SVC_CMD_MOTOR_TEST,
+    SVC_STATUS_ERR,
+    SVC_STATUS_OK,
     TLM_FLAG_ARMED,
     TLM_FLAG_FC_OK,
     TLM_FLAG_VIDEO_OK,
     TLM_FLAG_WATCHDOG,
+    ServiceRespPacket,
     TelemetryPacket,
 )
+from remote.test_bench_dialog import TestBenchDialog
 from remote.ui_config import (
     UiConfigError,
     get_active_colors,
@@ -324,8 +333,9 @@ class VideoHudWidget(QWidget):
         rect = self.rect()
         p.fillRect(rect, QColor(c["video_bg"]))
 
-        # Если есть живой кадр — рисуем с сохранением пропорций, иначе сетку и заглушку.
-        if self._frame is not None and not self._frame.isNull():
+        # Если есть живой кадр — рисуем с сохранением пропорций, иначе статичный самолётный авиагоризонт.
+        has_live_frame = self._frame is not None and not self._frame.isNull()
+        if has_live_frame:
             scaled = self._frame.scaled(
                 rect.size(),
                 Qt.AspectRatioMode.KeepAspectRatio,
@@ -335,29 +345,121 @@ class VideoHudWidget(QWidget):
             y = (rect.height() - scaled.height()) // 2
             p.drawImage(x, y, scaled)
         else:
-            if vcfg.get("show_grid"):
-                grid_color = QColor(c["border"])
-                grid_color.setAlpha(70)
-                p.setPen(QPen(grid_color, 1))
-                w, h = rect.width(), rect.height()
-                p.drawLine(w // 2, 0, w // 2, h)
-                p.drawLine(0, h // 2, w, h // 2)
-                p.drawEllipse(QPointF(w / 2.0, h / 2.0), min(w, h) * 0.12, min(w, h) * 0.12)
-
-            p.setPen(QColor(c["text_muted"]))
-            title_font = QFont(self._config["fonts"]["ui_family"], max(12, hud_size + 4), QFont.Weight.Bold)
-            sub_font = QFont(self._config["fonts"]["ui_family"], max(9, hud_size - 1))
-            p.setFont(title_font)
-            title_rect = QRectF(0, rect.height() * 0.38, rect.width(), 34)
-            p.drawText(title_rect, Qt.AlignmentFlag.AlignCenter, str(vcfg["placeholder_title"]))
-            p.setFont(sub_font)
-            sub_rect = QRectF(0, rect.height() * 0.38 + 34, rect.width(), 24)
-            status_note = str(vcfg["default_stream_label"]) if not self._online else "Ожидание H.264 UDP"
-            p.drawText(sub_rect, Qt.AlignmentFlag.AlignCenter, f"{vcfg['placeholder_subtitle']} • {status_note}")
+            self._draw_gyro_placeholder(p, rect, c, vcfg, hud_size)
 
         if not self._hud_enabled:
             return
-        self._draw_hud(p, rect, c, hud_items, hud_size, opacity)
+        self._draw_hud(p, rect, c, hud_items, hud_size, opacity, show_hud_horizon=has_live_frame)
+
+    def _draw_gyro_placeholder(
+        self,
+        p: QPainter,
+        rect: Any,
+        c: dict[str, str],
+        vcfg: dict[str, Any],
+        hud_size: int,
+    ) -> None:
+        """Рисует красивую статичную картинку самолётного гироскопа (авиагоризонта) без видео."""
+        w, h = float(rect.width()), float(rect.height())
+        cx, cy = w * 0.5, h * 0.48
+        radius = max(72.0, min(w, h) * 0.36)
+
+        # Лёгкая прицельная сетка приборной панели на фоне.
+        if vcfg.get("show_grid"):
+            grid_color = QColor(c["border"])
+            grid_color.setAlpha(55)
+            p.setPen(QPen(grid_color, 1))
+            p.drawLine(int(cx), 0, int(cx), int(h))
+            p.drawLine(0, int(cy), int(w), int(cy))
+
+        # Корпус прибора и 4 винта по углам декоративной рамки.
+        bezel_r = radius + 12.0
+        p.setPen(QPen(QColor(c["border"]), 2))
+        p.setBrush(QColor("#1a222d"))
+        p.drawRoundedRect(QRectF(cx - bezel_r - 8, cy - bezel_r - 8, (bezel_r + 8) * 2, (bezel_r + 8) * 2), 18, 18)
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                p.setBrush(QColor("#334155"))
+                p.setPen(QPen(QColor("#0f172a"), 1))
+                p.drawEllipse(QPointF(cx + sx * (bezel_r - 2), cy + sy * (bezel_r - 2)), 4.0, 4.0)
+
+        # Внутренняя круглая сфера авиагоризонта: небо (синий градиент) и земля (коричневый градиент).
+        p.save()
+        clip_path = QPainterPath()
+        clip_path.addEllipse(QPointF(cx, cy), radius, radius)
+        p.setClipPath(clip_path)
+
+        sky_grad = QLinearGradient(cx, cy - radius, cx, cy)
+        sky_grad.setColorAt(0.0, QColor("#173d73"))
+        sky_grad.setColorAt(1.0, QColor("#3b82d6"))
+        p.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius), sky_grad)
+
+        ground_grad = QLinearGradient(cx, cy, cx, cy + radius)
+        ground_grad.setColorAt(0.0, QColor("#8f5324"))
+        ground_grad.setColorAt(1.0, QColor("#3f200b"))
+        p.fillRect(QRectF(cx - radius, cy, radius * 2, radius), ground_grad)
+
+        # Ровная линия горизонта и статичная шкала тангажа (±10°, ±20°).
+        p.setPen(QPen(QColor("#f8fafc"), 2.2))
+        p.drawLine(QPointF(cx - radius, cy), QPointF(cx + radius, cy))
+        pitch_font = QFont(self._config["fonts"]["mono_family"], max(8, hud_size - 3), QFont.Weight.Bold)
+        p.setFont(pitch_font)
+        step_px = radius * 0.24
+        for idx, deg in ((-2, "20"), (-1, "10"), (1, "10"), (2, "20")):
+            ly = cy + idx * step_px
+            half_w = radius * (0.28 if abs(idx) == 2 else 0.16)
+            p.setPen(QPen(QColor("#f1f5f9"), 1.6))
+            p.drawLine(QPointF(cx - half_w, ly), QPointF(cx + half_w, ly))
+            p.drawText(QRectF(cx + half_w + 4, ly - 8, 28, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, deg)
+            p.drawText(QRectF(cx - half_w - 32, ly - 8, 28, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, deg)
+
+        # Статичная дуга шкалы крена в верхней части циферблата.
+        p.save()
+        p.translate(cx, cy)
+        for angle_deg in (-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60):
+            p.save()
+            p.rotate(angle_deg)
+            tick_len = 11.0 if angle_deg in (-60, -30, 0, 30, 60) else 6.0
+            p.setPen(QPen(QColor("#f8fafc"), 2.0 if angle_deg == 0 else 1.4))
+            p.drawLine(QPointF(0.0, -radius + 3.0), QPointF(0.0, -radius + 3.0 + tick_len))
+            p.restore()
+        p.restore()
+
+        # Неподвижный центральный силуэт самолётика (золотисто-жёлтый с тёмным контуром).
+        wing_poly = QPolygonF([
+            QPointF(cx - radius * 0.42, cy - 2.0),
+            QPointF(cx - radius * 0.14, cy - 2.0),
+            QPointF(cx - radius * 0.08, cy + 9.0),
+            QPointF(cx, cy + 1.0),
+            QPointF(cx + radius * 0.08, cy + 9.0),
+            QPointF(cx + radius * 0.14, cy - 2.0),
+            QPointF(cx + radius * 0.42, cy - 2.0),
+        ])
+        p.setPen(QPen(QColor("#0f172a"), 5.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPolyline(wing_poly)
+        p.setPen(QPen(QColor("#facc15"), 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPolyline(wing_poly)
+        p.setBrush(QColor("#facc15"))
+        p.setPen(QPen(QColor("#0f172a"), 1.5))
+        p.drawEllipse(QPointF(cx, cy), 4.0, 4.0)
+        p.restore()
+
+        # Внешнее металлическое кольцо прибора.
+        p.setPen(QPen(QColor("#94a3b8"), 2.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), radius, radius)
+
+        # Компактная подпись статуса под циферблатом.
+        sub_font = QFont(self._config["fonts"]["ui_family"], max(9, hud_size - 1))
+        p.setFont(sub_font)
+        p.setPen(QColor(c["text_secondary"]))
+        status_note = str(vcfg["default_stream_label"]) if not self._online else "В сети · ожидание видео H.264"
+        sub_y = min(h - 46.0, cy + bezel_r + 12.0)
+        p.drawText(
+            QRectF(0, sub_y, w, 24),
+            Qt.AlignmentFlag.AlignCenter,
+            f"АВИАГОРИЗОНТ · {vcfg['placeholder_title']} ({status_note})",
+        )
 
     def _draw_hud(
         self,
@@ -367,6 +469,7 @@ class VideoHudWidget(QWidget):
         hud_items: dict[str, Any],
         hud_size: int,
         opacity: float,
+        show_hud_horizon: bool = True,
     ) -> None:
         """Рисует накладываемые элементы авиационного HUD поверх кадра."""
         p.save()
@@ -415,8 +518,8 @@ class VideoHudWidget(QWidget):
             tw = p.fontMetrics().horizontalAdvance(label) + 14
             draw_badge(w - pad - tw, pad, label, fg)
 
-        # Линия искусственного горизонта по roll/pitch.
-        if hud_items.get("horizon"):
+        # Линия искусственного горизонта по roll/pitch (поверх живого видеокадра).
+        if hud_items.get("horizon") and show_hud_horizon:
             roll = (tlm.roll_cd / 100.0) if tlm else 0.0
             pitch = (tlm.pitch_cd / 100.0) if tlm else 0.0
             p.save()
@@ -692,6 +795,7 @@ class PilotMainWindow(QMainWindow):
         self._button_defs: dict[str, dict[str, Any]] = {}
         self._shortcuts: list[QShortcut] = []
         self._status_labels: dict[str, QLabel] = {}
+        self._test_dialog: TestBenchDialog | None = None
         self._init_input(source or str(config["input"]["default_source"]))
 
         self._timer = QTimer(self)
@@ -955,6 +1059,7 @@ class PilotMainWindow(QMainWindow):
             self._arm_confirm_until = 0.0
             self._terminal.log("INFO", "Канал отключён оператором.")
             self._update_connection_ui()
+            self._sync_test_bench_state()
             self._refresh_button_states()
             return
 
@@ -983,6 +1088,7 @@ class PilotMainWindow(QMainWindow):
             f"Открыта UDP-сессия → {host}:{port} (порт {self._session.local_port}, {rate_hz:.1f} Гц) + видео UDP :{vport}.",
         )
         self._update_connection_ui()
+        self._sync_test_bench_state()
         self._refresh_button_states()
 
     def _start_video_rx(self) -> None:
@@ -1081,6 +1187,8 @@ class PilotMainWindow(QMainWindow):
             self._terminal.log("OK", "Программный ввод сброшен в нейтраль.")
         elif action == "open_settings":
             self._open_settings()
+        elif action == "open_test":
+            self._open_test_bench()
         elif action == "reserved":
             self._terminal.log("INFO", f"Резервный слот «{bdef['label']}» ({param}) пока не назначен.")
         else:
@@ -1151,7 +1259,72 @@ class PilotMainWindow(QMainWindow):
             self._rebuild_controls()
             self._rebuild_status_bar()
             self._update_connection_ui()
+            if self._test_dialog is not None:
+                self._test_dialog.apply_theme(self._config)
             self._terminal.log("OK", "Настройки применены.")
+
+    def _open_test_bench(self) -> None:
+        """Открывает отдельное окно диагностики оборудования и теста двигателей."""
+        if self._test_dialog is None:
+            self._test_dialog = TestBenchDialog(
+                config=self._config,
+                on_diag_req=self._send_diag_request,
+                on_motor_req=self._send_motor_test_request,
+                on_motor_stop=self._send_motor_stop_request,
+                parent=self,
+            )
+        self._sync_test_bench_state()
+        self._test_dialog.show()
+        self._test_dialog.raise_()
+        self._test_dialog.activateWindow()
+
+    def _sync_test_bench_state(self) -> None:
+        """Передаёт окну ТЕСТ свежие флаги связи, FC и ARM."""
+        if self._test_dialog is None:
+            return
+        tlm = self._session.metrics.last_tlm if self._session else None
+        fc_ok = bool(tlm and (tlm.flags & TLM_FLAG_FC_OK))
+        self._test_dialog.update_live_state(
+            self._is_online(),
+            fc_ok,
+            self._is_armed(),
+            session_open=(self._session is not None),
+        )
+
+    def _send_diag_request(self) -> bool:
+        """Отправляет запрос диагностики датчиков на борт."""
+        if self._session is None:
+            return False
+        self._session.send_diag_sensors()
+        self._terminal.log("INFO", "ТЕСТ: отправлен запрос диагностики датчиков и оборудования.")
+        return True
+
+    def _send_motor_test_request(self, motor: int, pct: int, dur_s: float) -> bool:
+        """Отправляет запрос ограниченного моторного теста (только при DISARM)."""
+        if self._session is None or self._is_armed():
+            return False
+        self._session.send_motor_test(motor, pct, dur_s)
+        self._terminal.log("WARN", f"ТЕСТ: запуск двигателя M{motor} ({pct}%, {dur_s:.1f} с).")
+        return True
+
+    def _send_motor_stop_request(self) -> bool:
+        """Отправляет экстренную остановку моторного теста."""
+        if self._session is None:
+            return False
+        self._session.send_motor_stop()
+        self._terminal.log("WARN", "ТЕСТ: отправлена команда остановки моторов.")
+        return True
+
+    def _handle_service_response(self, resp: ServiceRespPacket) -> None:
+        """Маршрутизирует ответ борта в окно ТЕСТ и главный терминал."""
+        if self._test_dialog is not None:
+            self._test_dialog.apply_service_response(resp)
+        lvl = "OK" if resp.status == SVC_STATUS_OK else ("ERR" if resp.status == SVC_STATUS_ERR else "WARN")
+        if resp.cmd == SVC_CMD_DIAG_SENSORS:
+            sens = resp.data.get("sens", {})
+            self._terminal.log(lvl, f"ТЕСТ датчики: gyro={sens.get('gyro')} acc={sens.get('acc')} baro={sens.get('baro')} prearm={sens.get('prearm')}")
+        elif resp.cmd in (SVC_CMD_MOTOR_TEST, SVC_CMD_MOTOR_STOP):
+            self._terminal.log(lvl, f"ТЕСТ моторы: {resp.data.get('msg', resp.data)}")
 
     def _save_screenshot(self) -> None:
         """Сохраняет текущий видеокадр (или область видео) в PNG внутри `logs/screenshots/`."""
@@ -1194,6 +1367,9 @@ class PilotMainWindow(QMainWindow):
             recording=self._recording,
             online=self._is_online(),
         )
+        for resp in self._session.pop_service_responses():
+            self._handle_service_response(resp)
+        self._sync_test_bench_state()
         self._update_connection_ui()
         self._update_status_bar()
         self._refresh_button_states()
@@ -1249,6 +1425,8 @@ class PilotMainWindow(QMainWindow):
     def closeEvent(self, event: Any) -> None:
         """Безопасно останавливает таймер, приём видео и закрывает UDP-сокет."""
         self._timer.stop()
+        if self._test_dialog is not None:
+            self._test_dialog.close()
         self._stop_video_rx()
         if self._session is not None:
             self._session.close()

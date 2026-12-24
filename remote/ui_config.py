@@ -96,6 +96,7 @@ VALID_BUTTON_ACTIONS = (
     "esp_led",
     "reset_trim",
     "open_settings",
+    "open_test",
     "reserved",
     "command",
 )

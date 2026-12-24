@@ -150,13 +150,13 @@
     "show_estop_bar": true,
     "estop_label": "■ СТОП / Сброс (Space)",
     "estop_shortcut": "Space",
-    "button_min_height_px": 40,
-    "button_spacing_px": 8,
+    "button_min_height_px": 34,
+    "button_spacing_px": 6,
     "button_radius_px": 10,
     "groups": [
       { "id": "flight", "label": "Полёт" },
       { "id": "video", "label": "Видео / Борт" },
-      { "id": "more", "label": "Резерв" }
+      { "id": "more", "label": "Тест / Резерв" }
     ],
     "buttons": [
       {
@@ -340,19 +340,19 @@
         "tooltip": "Открыть редактор настроек интерфейса, цветов и связи."
       },
       {
-        "id": "slot_1",
-        "label": "+ Резерв 1",
+        "id": "bench_test",
+        "label": "ТЕСТ",
         "group": "more",
-        "action": "reserved",
-        "param": "slot_1",
-        "span": 1,
-        "color_role": "reserved",
+        "action": "open_test",
+        "param": "",
+        "span": 2,
+        "color_role": "accent",
         "enabled": true,
         "visible": true,
         "confirm_steps": 1,
-        "lock_when_armed": false,
-        "shortcut": "",
-        "tooltip": "Свободный слот под будущую кнопку."
+        "lock_when_armed": true,
+        "shortcut": "T",
+        "tooltip": "Открыть отдельное окно проверки оборудования, датчиков и двигателей."
       },
       {
         "id": "slot_2",
@@ -375,21 +375,6 @@
         "group": "more",
         "action": "reserved",
         "param": "slot_3",
-        "span": 1,
-        "color_role": "reserved",
-        "enabled": true,
-        "visible": true,
-        "confirm_steps": 1,
-        "lock_when_armed": false,
-        "shortcut": "",
-        "tooltip": "Свободный слот под будущую кнопку."
-      },
-      {
-        "id": "slot_4",
-        "label": "+ Резерв 4",
-        "group": "more",
-        "action": "reserved",
-        "param": "slot_4",
         "span": 1,
         "color_role": "reserved",
         "enabled": true,

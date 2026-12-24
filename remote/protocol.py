@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import math
 import struct
+from typing import Any
 import zlib
 
 # Сигнатура и версия протокола.
@@ -23,6 +25,25 @@ MSG_CONTROL = 1
 MSG_TELEMETRY = 2
 MSG_PING = 3
 MSG_PONG = 4
+MSG_SERVICE_REQ = 5
+MSG_SERVICE_RESP = 6
+
+# Коды сервисных команд (окно ТЕСТ / стендовая диагностика).
+SVC_CMD_DIAG_SENSORS = 1    # Запрос диагностики датчиков полётника и БК.
+SVC_CMD_MOTOR_TEST = 2      # Ограниченный тест одного мотора (arg1=1..4, arg2=газ%, arg3=0.1*сек).
+SVC_CMD_MOTOR_STOP = 3      # Экстренная остановка моторного теста.
+VALID_SVC_CMDS = (SVC_CMD_DIAG_SENSORS, SVC_CMD_MOTOR_TEST, SVC_CMD_MOTOR_STOP)
+
+# Коды статуса сервисного ответа.
+SVC_STATUS_OK = 0
+SVC_STATUS_WARN = 1
+SVC_STATUS_ERR = 2
+
+# Жёсткие пределы для моторного теста на уровне протокола.
+SVC_MOTOR_MAX_PCT = 15
+SVC_MOTOR_MIN_DSEC = 5      # 0.5 с
+SVC_MOTOR_MAX_DSEC = 30     # 3.0 с
+SVC_MAX_JSON_BYTES = 960
 
 # Идентификаторы источников ввода на ПК.
 SOURCE_UNKNOWN = 0
@@ -74,6 +95,10 @@ _CTRL_BODY_STRUCT = struct.Struct("<IIhhhHBBB")
 _TLM_BODY_STRUCT = struct.Struct("<IIIIHhhhHiBBhHB")
 # Тело ping/pong: seq(I), ts_ms(I).
 _PING_BODY_STRUCT = struct.Struct("<II")
+# Тело сервисного запроса: seq(I), ts_ms(I), cmd(B), arg1(B), arg2(B), arg3(B).
+_SVC_REQ_STRUCT = struct.Struct("<IIBBBB")
+# Заголовок тела сервисного ответа: seq(I), req_seq(I), cmd(B), status(B), payload_len(H).
+_SVC_RESP_HDR_STRUCT = struct.Struct("<IIBBH")
 # Контрольная сумма CRC32 в конце пакета.
 _CRC_STRUCT = struct.Struct("<I")
 
@@ -352,7 +377,114 @@ class PingPacket:
         return cls(seq=seq, ts_mono_ms=ts_ms, is_pong=(msg_type == MSG_PONG))
 
 
-def decode_packet(data: bytes) -> ControlPacket | TelemetryPacket | PingPacket:
+@dataclass(frozen=True)
+class ServiceReqPacket:
+    """Компактный пакет сервисной команды (диагностика / тест мотора)."""
+
+    seq: int        # Порядковый номер запроса (uint32).
+    ts_mono_ms: int # Метка времени отправителя в мс (uint32).
+    cmd: int        # Код команды SVC_CMD_*.
+    arg1: int = 0   # Для MOTOR_TEST: номер мотора 1..4.
+    arg2: int = 0   # Для MOTOR_TEST: мощность % 1..15.
+    arg3: int = 0   # Для MOTOR_TEST: длительность в 0.1 с (5..30).
+
+    def validate(self) -> None:
+        """Проверяет допустимость команды и жёстких безопасных пределов."""
+        _check_uint(self.seq, MAX_UINT32, "seq")
+        _check_uint(self.ts_mono_ms, MAX_UINT32, "ts_mono_ms")
+        if self.cmd not in VALID_SVC_CMDS:
+            raise ProtocolError(f"Неизвестный cmd={self.cmd}")
+        _check_uint(self.arg1, 255, "arg1")
+        _check_uint(self.arg2, 255, "arg2")
+        _check_uint(self.arg3, 255, "arg3")
+        if self.cmd == SVC_CMD_MOTOR_TEST:
+            if not (1 <= self.arg1 <= 4):
+                raise ProtocolError(f"Номер мотора arg1={self.arg1} вне [1..4]")
+            if not (1 <= self.arg2 <= SVC_MOTOR_MAX_PCT):
+                raise ProtocolError(f"Газ мотора arg2={self.arg2}% вне [1..{SVC_MOTOR_MAX_PCT}]")
+            if not (SVC_MOTOR_MIN_DSEC <= self.arg3 <= SVC_MOTOR_MAX_DSEC):
+                raise ProtocolError(
+                    f"Время теста arg3={self.arg3} дс вне [{SVC_MOTOR_MIN_DSEC}..{SVC_MOTOR_MAX_DSEC}]"
+                )
+
+    def to_bytes(self) -> bytes:
+        """Сериализует сервисный запрос в байты с CRC32."""
+        self.validate()
+        header = _HEADER_STRUCT.pack(MAGIC, PROTOCOL_VERSION, MSG_SERVICE_REQ)
+        body = _SVC_REQ_STRUCT.pack(self.seq, self.ts_mono_ms, self.cmd, self.arg1, self.arg2, self.arg3)
+        return _append_crc(header + body)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "ServiceReqPacket":
+        """Разбирает и проверяет ServiceReqPacket."""
+        msg_type, body = _verify_and_strip_header(data)
+        if msg_type != MSG_SERVICE_REQ:
+            raise ProtocolError(f"Ожидался MSG_SERVICE_REQ, получен тип {msg_type}")
+        if len(body) != _SVC_REQ_STRUCT.size:
+            raise ProtocolError(f"Неверная длина ServiceReqPacket: {len(body)}")
+        pkt = cls(*_SVC_REQ_STRUCT.unpack(body))
+        pkt.validate()
+        return pkt
+
+
+@dataclass(frozen=True)
+class ServiceRespPacket:
+    """Ответ бортового агента с JSON-результатом диагностики или теста мотора."""
+
+    seq: int            # Порядковый номер ответа (uint32).
+    req_seq: int        # Повтор seq исходного ServiceReqPacket.
+    cmd: int            # Код команды SVC_CMD_*.
+    status: int         # Статус: SVC_STATUS_OK / WARN / ERR.
+    data: dict[str, Any]  # Компактные поля результата.
+
+    def validate(self) -> bytes:
+        """Проверяет поля и возвращает сериализованный UTF-8 JSON полезной нагрузки."""
+        _check_uint(self.seq, MAX_UINT32, "seq")
+        _check_uint(self.req_seq, MAX_UINT32, "req_seq")
+        if self.cmd not in VALID_SVC_CMDS:
+            raise ProtocolError(f"Неизвестный cmd={self.cmd}")
+        if self.status not in (SVC_STATUS_OK, SVC_STATUS_WARN, SVC_STATUS_ERR):
+            raise ProtocolError(f"Неизвестный status={self.status}")
+        if not isinstance(self.data, dict):
+            raise ProtocolError("Поле data должно быть словарём")
+        encoded = json.dumps(self.data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > SVC_MAX_JSON_BYTES:
+            raise ProtocolError(f"Слишком длинный сервисный ответ: {len(encoded)} > {SVC_MAX_JSON_BYTES}")
+        return encoded
+
+    def to_bytes(self) -> bytes:
+        """Сериализует сервисный ответ в компактную UDP-датаграмму с CRC32."""
+        encoded = self.validate()
+        header = _HEADER_STRUCT.pack(MAGIC, PROTOCOL_VERSION, MSG_SERVICE_RESP)
+        sub_hdr = _SVC_RESP_HDR_STRUCT.pack(self.seq, self.req_seq, self.cmd, self.status, len(encoded))
+        return _append_crc(header + sub_hdr + encoded)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "ServiceRespPacket":
+        """Разбирает и проверяет ServiceRespPacket."""
+        msg_type, body = _verify_and_strip_header(data)
+        if msg_type != MSG_SERVICE_RESP:
+            raise ProtocolError(f"Ожидался MSG_SERVICE_RESP, получен тип {msg_type}")
+        if len(body) < _SVC_RESP_HDR_STRUCT.size:
+            raise ProtocolError("Слишком короткий ServiceRespPacket")
+        seq, req_seq, cmd, status, payload_len = _SVC_RESP_HDR_STRUCT.unpack(body[:_SVC_RESP_HDR_STRUCT.size])
+        raw_json = body[_SVC_RESP_HDR_STRUCT.size:]
+        if payload_len > SVC_MAX_JSON_BYTES or len(raw_json) != payload_len:
+            raise ProtocolError("Некорректная длина JSON в ServiceRespPacket")
+        try:
+            decoded = json.loads(raw_json.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ProtocolError(f"Битый JSON в ServiceRespPacket: {exc}") from exc
+        if not isinstance(decoded, dict):
+            raise ProtocolError("JSON сервисного ответа должен быть объектом")
+        pkt = cls(seq=seq, req_seq=req_seq, cmd=cmd, status=status, data=decoded)
+        pkt.validate()
+        return pkt
+
+
+def decode_packet(
+    data: bytes,
+) -> ControlPacket | TelemetryPacket | PingPacket | ServiceReqPacket | ServiceRespPacket:
     """Определяет тип UDP-пакета и возвращает соответствующий объект."""
     msg_type, _ = _verify_and_strip_header(data)
     if msg_type == MSG_CONTROL:
@@ -361,6 +493,10 @@ def decode_packet(data: bytes) -> ControlPacket | TelemetryPacket | PingPacket:
         return TelemetryPacket.from_bytes(data)
     if msg_type in (MSG_PING, MSG_PONG):
         return PingPacket.from_bytes(data)
+    if msg_type == MSG_SERVICE_REQ:
+        return ServiceReqPacket.from_bytes(data)
+    if msg_type == MSG_SERVICE_RESP:
+        return ServiceRespPacket.from_bytes(data)
     raise ProtocolError(f"Неизвестный тип пакета: {msg_type}")
 
 

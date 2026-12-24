@@ -32,7 +32,7 @@ class VideoProfile:
 
 # Готовые профили под узкий канал ESP32-PPP и под будущий USB LTE-модем.
 VIDEO_PROFILES: dict[str, VideoProfile] = {
-    "ppp": VideoProfile(name="ppp", width=320, height=240, fps=8, bitrate_kbps=55, gop=8),
+    "ppp": VideoProfile(name="ppp", width=320, height=240, fps=5, bitrate_kbps=32, gop=15),
     "lte": VideoProfile(name="lte", width=320, height=240, fps=15, bitrate_kbps=240, gop=15),
     "hd": VideoProfile(name="hd", width=640, height=480, fps=15, bitrate_kbps=600, gop=15),
 }

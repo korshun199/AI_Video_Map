@@ -3,19 +3,20 @@
 Изолированный пакет, не затрагивающий проверенные скрипты Этапа 0 (`onboard/check_uart.py`) и Этапа 1 (`onboard/demo_turn180.py`).
 
 ## Состав Шага 1 и Шага 2 (выполнено)
-- `protocol.py` — компактный бинарный UDP-протокол v1 (`ControlPacket=27 Б`, `TelemetryPacket=45 Б`, `PingPacket=16 Б`, проверка `CRC32`, валидация диапазонов, `SequenceTracker`).
+- `protocol.py` — компактный бинарный UDP-протокол v1 (`ControlPacket=27 Б`, `TelemetryPacket=45 Б`, `PingPacket=16 Б`, сервисные `ServiceReqPacket`/`ServiceRespPacket` с JSON-сводкой стендовой диагностики, проверка `CRC32`, валидация диапазонов, `SequenceTracker`).
 - `ground_inputs.py` — единый слой ввода (`InputManager` + 3 сменных адаптера):
   - `KeyboardAdapter` — клавиатура с шаговым газом, автовозвратом стиков и двухшаговым `ARM` (`F → G`).
   - `JoystickAdapter` — геймпад/джойстик `HID` (`pygame`) с поддержкой подпружиненного центра газа (`centered_throttle: true`).
   - `RcUsbAdapter` — USB-радиопульт (`EdgeTX`/`OpenTX`/`RadioMaster`/`ELRS`) с раскладкой `AETR`/`TAER` и аппаратными тумблерами.
 - `profiles/` — шаблоны JSON-профилей (`default_keyboard.json`, `default_gamepad.json`, `default_rc_usb.json`).
-- `ground_app.py` — пульт пилота на ПК с `curses` HUD (связь, `RTT`, потери, возраст телеметрии, `АКБ`, `OPi5`, активный источник).
-- `ui_config.py` / `ui_config.json` — единый JSON-конфиг тем, шрифтов, сетки кнопок, HUD, терминала и сети для графического пульта с валидацией.
-- `pilot_gui.py` — графический пульт пилота «Маша Т16» на `PySide6` (по умолчанию БЕЗ автоподключения; логотип, кнопка связи, видео с авиационным HUD, настраиваемая панель кнопок, двухшаговый `ARM` `F → G`, `E-STOP`, терминал с фильтром, строка состояния, сохранение скриншотов в `logs/screenshots/`, редактор настроек; единый лаунчер в корне: [`../start_pilot.sh`](../start_pilot.sh)).
-- `video_tx.py` / `video_rx.py` — передатчик и приёмник видео `H.264/MPEG-TS` по UDP (`pkt_size=1128` под `MTU=1280` `WireGuard`, профили `ppp` `320×240 @ 8 fps ~55 кбит/с` и `lte` `320×240 @ 15 fps 240 кбит/с`, фоновое декодирование `ffmpeg` в `RGB24` без накопления очереди).
-- `test_ui_config.py` / `test_pilot_gui.py` — юнит- и offscreen smoke-тесты конфига, GUI и видео-loopback.
-- `drone_agent.py` — бортовой агент (`UDP ↔ MAVLink2`, `source_system=255` под `MAV_GCS_SYSID=255`, watchdog `0.8 с` `release`/`neutral`/`land`, защита `ARM` при газе `> 5%`, `--dry-run`, `--selftest`).
-- `test_remote.py` — юнит-тесты и локальный UDP loopback-тест (`14/14 OK`).
+- `ground_app.py` — пульт пилота на ПК с `curses` HUD (связь, `RTT`, потери, возраст телеметрии, `АКБ`, `OPi5`, активный источник, сервисные команды диагностики/теста моторов).
+- `ui_config.py` / `ui_config.json` — единый JSON-конфиг тем, шрифтов, сетки кнопок (включая кнопку `ТЕСТ`), HUD, терминала и сети для графического пульта с валидацией.
+- `pilot_gui.py` — графический пульт пилота «Маша Т16» на `PySide6` (по умолчанию БЕЗ автоподключения; логотип, кнопка связи, статичный самолётный авиагоризонт без видео и живой HUD поверх видео, настраиваемая панель кнопок, двухшаговый `ARM` `F → G`, `E-STOP`, терминал с фильтром, строка состояния, сохранение скриншотов в `logs/screenshots/`, редактор настроек; единый лаунчер в корне: [`../start_pilot.sh`](../start_pilot.sh)).
+- `test_bench_dialog.py` — отдельное окно `ТЕСТ`: кнопка диагностики датчиков и оборудования (без запуска моторов) и кнопки запуска двигателей `M1..M4` крестом `BetaFlightX` (только при открытой связи с `drone_agent`, `FC OK`, `DISARM` и подтверждённом снятии винтов; потолок `15%` и `3.0 с`).
+- `video_tx.py` / `video_rx.py` — передатчик и приёмник видео `H.264/MPEG-TS` по UDP (`pkt_size=1128` под `MTU=1280` `WireGuard`, профили `ppp` `320×240 @ 5 fps 32 кбит/с` и `lte` `320×240 @ 15 fps 240 кбит/с`, фоновое декодирование `ffmpeg` в `RGB24` без накопления очереди).
+- `test_ui_config.py` / `test_pilot_gui.py` — юнит- и offscreen smoke-тесты конфига, GUI, авиагоризонта, окна `ТЕСТ` и видео-loopback (`12/12 OK`).
+- `drone_agent.py` — бортовой агент (`UDP ↔ MAVLink2`, `source_system=255` под `MAV_GCS_SYSID=255`, watchdog `0.8 с` `release`/`neutral`/`land`, защита `ARM` при газе `> 5%`, опрос `SYS_STATUS`/`PARAM_VALUE`/`RC_CHANNELS`, бортовые блокировки моторного теста, `--dry-run`, `--selftest`).
+- `test_remote.py` — юнит-тесты и локальный UDP loopback-тест (`17/17 OK`).
 - `test_sitl_lte.py` — сквозной прогон в `ArduCopter SITL 4.7.1` (`normal` и `lte` с задержкой `75±20 мс` в сторону и `8%` потерь; `all_passed=True`).
 
 ## Проверки и запуск

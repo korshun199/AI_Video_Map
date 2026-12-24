@@ -38,12 +38,18 @@ from remote.protocol import (
     SOURCE_GAMEPAD,
     SOURCE_KEYBOARD,
     SOURCE_RC_USB,
+    SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_MOTOR_TEST,
+    SVC_MOTOR_MAX_PCT,
+    SVC_STATUS_OK,
     TLM_FLAG_ARMED,
     TLM_FLAG_FC_OK,
     ControlPacket,
     PingPacket,
     ProtocolError,
     SequenceTracker,
+    ServiceReqPacket,
+    ServiceRespPacket,
     TelemetryPacket,
     decode_packet,
 )
@@ -317,6 +323,9 @@ class _FakeMav:
     def command_long_send(self, _sys: int, _comp: int, _cmd: int, _conf: int, p1: float, *_rest: float) -> None:
         self.arm_cmds.append(float(p1))
 
+    def param_request_read_send(self, *_args: object) -> None:
+        pass
+
     def set_mode_send(self, _sys: int, _base: int, mode_id: int) -> None:
         self.mode_cmds.append(int(mode_id))
 
@@ -425,9 +434,61 @@ class WireGuardTemplateTests(unittest.TestCase):
             self.assertIn("AllowedIPs = 10.77.0.0/24", files["opi5"].read_text(encoding="utf-8"))
             self.assertIn("AllowedIPs = 10.77.0.0/24", files["pc"].read_text(encoding="utf-8"))
             self.assertIn("ListenPort = 51820", files["vps"].read_text(encoding="utf-8"))
-            # Повторный запуск без force должен отказаться перезаписывать ключи.
+        # Повторный запуск без force должен отказаться перезаписывать ключи.
             with self.assertRaises(WgConfigError):
                 render_configs("203.0.113.10:51820", out_dir=out, keygen_fn=_fake_keygen, force=False)
+
+
+class ServiceProtocolAndBenchTests(unittest.TestCase):
+    """Проверки сервисных пакетов диагностики/моторов и жёстких лимитов."""
+
+    def test_service_packets_roundtrip_and_motor_limits(self) -> None:
+        req = ServiceReqPacket(seq=7, ts_mono_ms=1234, cmd=SVC_CMD_MOTOR_TEST, arg1=2, arg2=5, arg3=20)
+        dec = decode_packet(req.to_bytes())
+        self.assertEqual(dec, req)
+
+        with self.assertRaises(ProtocolError):
+            ServiceReqPacket(seq=8, ts_mono_ms=1235, cmd=SVC_CMD_MOTOR_TEST, arg1=2, arg2=SVC_MOTOR_MAX_PCT + 1, arg3=20).validate()
+        with self.assertRaises(ProtocolError):
+            ServiceReqPacket(seq=9, ts_mono_ms=1236, cmd=SVC_CMD_MOTOR_TEST, arg1=5, arg2=5, arg3=20).validate()
+
+        resp = ServiceRespPacket(
+            seq=3, req_seq=7, cmd=SVC_CMD_DIAG_SENSORS, status=SVC_STATUS_OK,
+            data={"fc": {"ok": True}, "sens": {"gyro": "ok"}},
+        )
+        dec_resp = decode_packet(resp.to_bytes())
+        self.assertIsInstance(dec_resp, ServiceRespPacket)
+        self.assertEqual(dec_resp.data["sens"]["gyro"], "ok")
+
+    def test_ground_session_service_loopback(self) -> None:
+        agent_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        agent_sock.bind(("127.0.0.1", 0))
+        agent_sock.settimeout(0.2)
+        port = agent_sock.getsockname()[1]
+
+        im = InputManager({"keyboard": KeyboardAdapter(load_default_profile("keyboard"))}, initial_source="keyboard")
+        session = GroundSession("127.0.0.1", port, 0, im, rate_hz=25.0)
+        mav = _FakeMav()
+        core = DroneAgentCore(mav, watchdog_s=0.8, dry_run=False)
+        core.fc.last_hb_time = 1000.0
+        core.fc.last_sys_status_time = 1000.0
+        core.fc.sensors_present = core.fc.sensors_enabled = core.fc.sensors_health = 15 | 2097152
+
+        try:
+            req_seq = session.send_diag_sensors()
+            data, addr = agent_sock.recvfrom(2048)
+            pkt = decode_packet(data)
+            self.assertIsInstance(pkt, ServiceReqPacket)
+            resp = core.handle_service_req(pkt, now=1000.5)
+            agent_sock.sendto(resp.to_bytes(), addr)
+            session._poll_rx()
+            items = session.pop_service_responses()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].req_seq, req_seq)
+            self.assertEqual(items[0].data["sens"]["gyro"], "ok")
+        finally:
+            session.close()
+            agent_sock.close()
 
 
 if __name__ == "__main__":
