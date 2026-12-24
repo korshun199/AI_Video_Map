@@ -253,9 +253,9 @@ class DroneAgentCore:
             mavutil.mavlink.MAV_STATE_ACTIVE,
         )
 
-    def _request_diag_snapshot(self, request_all_params: bool = False) -> None:
+    def _request_diag_snapshot(self, request_all_params: bool = False, now: float | None = None) -> None:
         """Запрашивает у полётника статусы датчиков и недостающие параметры моторов."""
-        if not self.fc.is_alive():
+        if not self.fc.is_alive(now):
             return
         from pymavlink import mavutil
         for msg_id in (1, 29, 30, 36, 65):
@@ -415,9 +415,10 @@ class DroneAgentCore:
         stale = (self.last_ctrl is None) or ((cur - self.last_ctrl_time) > self.watchdog_s)
         if self.fc.is_alive(cur) and (cur - self._last_diag_poll) >= 2.0:
             missing = any(name not in self.fc.params for name in MOTOR_PARAM_NAMES)
-            if missing or self.fc.last_sys_status_time <= 0.0:
+            sys_stale = (self.fc.last_sys_status_time <= 0.0) or ((cur - self.fc.last_sys_status_time) >= 2.5)
+            if missing or sys_stale:
                 self._last_diag_poll = cur
-                self._request_diag_snapshot(request_all_params=False)
+                self._request_diag_snapshot(request_all_params=False, now=cur)
 
         if stale:
             if not self.watchdog_active:
@@ -502,7 +503,7 @@ class DroneAgentCore:
         """Собирает компактную сводку состояния датчиков и оборудования (<= 960 Б JSON)."""
         cur = time.monotonic() if now is None else now
         fc_alive = self.fc.is_alive(cur)
-        has_sys = fc_alive and self.fc.last_sys_status_time > 0.0 and (cur - self.fc.last_sys_status_time) <= 5.0
+        has_sys = fc_alive and self.fc.last_sys_status_time > 0.0 and (cur - self.fc.last_sys_status_time) <= 8.0
         sens = {
             "gyro": self._sensor_status(_SENS_GYRO, has_sys),
             "acc": self._sensor_status(_SENS_ACCEL, has_sys),
@@ -567,7 +568,7 @@ class DroneAgentCore:
         self.svc_seq = (self.svc_seq + 1) & 0xFFFFFFFF
 
         if pkt.cmd == SVC_CMD_DIAG_SENSORS:
-            self._request_diag_snapshot(request_all_params=True)
+            self._request_diag_snapshot(request_all_params=True, now=cur)
             status, data = self.build_diag_snapshot(cur)
             return ServiceRespPacket(seq=self.svc_seq, req_seq=pkt.seq, cmd=pkt.cmd, status=status, data=data)
 
@@ -607,7 +608,7 @@ class DroneAgentCore:
 
         missing = [p for p in MOTOR_PARAM_NAMES if p not in self.fc.params]
         if missing:
-            self._request_diag_snapshot(request_all_params=True)
+            self._request_diag_snapshot(request_all_params=True, now=cur)
             return err_resp(
                 f"Ожидание параметров FC ({len(missing)} шт.) — повторите нажатие через 1 с",
                 status=SVC_STATUS_WARN,

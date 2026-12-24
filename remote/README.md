@@ -18,6 +18,8 @@
 - `drone_agent.py` — бортовой агент (`UDP ↔ MAVLink2`, `source_system=255` под `MAV_GCS_SYSID=255`, watchdog `0.8 с` `release`/`neutral`/`land`, защита `ARM` при газе `> 5%`, опрос `SYS_STATUS`/`PARAM_VALUE`/`RC_CHANNELS`, бортовые блокировки моторного теста, `--dry-run`, `--selftest`).
 - `test_remote.py` — юнит-тесты и локальный UDP loopback-тест (`17/17 OK`).
 - `test_sitl_lte.py` — сквозной прогон в `ArduCopter SITL 4.7.1` (`normal` и `lte` с задержкой `75±20 мс` в сторону и `8%` потерь; `all_passed=True`).
+- `ARCHITECTURE.md` — паспорт и схема всех трёх узлов стенда (`Ноутбук ↔ VPS ↔ OPi5 + TBF81`), настройки сети, пакетов, `chrony` и локального архива в `tmp/backups/`.
+- `wg/fix_opi_time.py` — настройка синхронизации времени `chrony` по прямым IP NTP на `OPi5` без батарейки RTC (запускается командой `../run opi-fix-time`).
 
 ## Проверки и запуск
 ```bash

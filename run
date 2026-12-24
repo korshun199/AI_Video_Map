@@ -103,6 +103,8 @@ show_help() {
     echo "  ./run opi-wifi-route-rollback — Убрать маршрут, добавленный для ESP32"
     echo "  ./run opi-wifi-dns — Настроить DNS Orange Pi через ESP32"
     echo "  ./run opi-wifi-dns-rollback — Убрать настройку DNS проекта"
+    echo "  ./run opi-fix-time  — Починить часы OPi5 без RTC (chrony по IP) и перезапустить WireGuard"
+    echo "  ./run opi-fix-time-rollback — Убрать настройку синхронизации времени OPi5"
     echo "  ./run opi-wifi-fix-rollback — Вернуть PPP-файл до исправления"
     echo "  ./run opi-wifi-diag — Read-only диагностика PPP и UART на Orange Pi"
     echo "  ./run opi-uart-check — Проверка стартового UART ESP32 с восстановлением PPP"
@@ -585,6 +587,26 @@ action_opi_wifi_dns() {
         "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"$payload\"), \"opi_dns.py\", \"exec\"))' $mode"
 }
 
+# Настраивает синхронизацию времени chrony по IP (без RTC/DNS) и перезапускает WireGuard на Orange Pi 5.
+action_opi_fix_time() {
+    local target user wifi_target model payload mode utc_now
+    target="$(orange_ssh_target)" || return 1
+    user="${target%@*}"
+    wifi_target="${user}@192.168.20.109"
+    model="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.20.124 "$wifi_target" "tr -d '\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5.$RESET" >&2
+        return 1
+    fi
+    mode="${1:-install}"
+    [[ "$mode" == install || "$mode" == rollback ]] || return 1
+    payload="$(base64 -w0 "$PROJECT_DIR/remote/wg/fix_opi_time.py")" || return 1
+    utc_now="$(date -u '+%Y-%m-%d %H:%M:%S')"
+    echo -e "${CYAN}[OPi5] Настройка синхронизации времени ($mode) через sudo на ${wifi_target}...${RESET}"
+    ssh -tt -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.20.124 "$wifi_target" \
+        "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"fix_opi_time.py\", \"exec\"))' '$mode' '$utc_now'"
+}
+
 # Проверяет команды газа и рыскания в локальном программном полётнике.
 action_sitl_python() {
     local script="$1" candidate python_bin=""
@@ -827,6 +849,12 @@ case "${ACTION}" in
         ;;
     opi-wifi-dns-rollback)
         run_logged action_opi_wifi_dns rollback
+        ;;
+    opi-fix-time)
+        run_logged action_opi_fix_time install
+        ;;
+    opi-fix-time-rollback)
+        run_logged action_opi_fix_time rollback
         ;;
     opi-wifi-fix-rollback)
         run_logged action_opi_wifi fix-rollback
