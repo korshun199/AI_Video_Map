@@ -152,9 +152,13 @@ body {
 
 .main-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(320px, 1fr);
+  grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
   gap: 10px;
   min-height: 0;
+  align-items: start;
+}
+.main-grid.video-large {
+  grid-template-columns: minmax(0, 1.35fr) minmax(360px, 1fr);
 }
 
 .panel {
@@ -167,12 +171,15 @@ body {
   gap: 8px;
   min-height: 0;
 }
+.panel-head { display: flex; align-items: center; gap: 8px; }
 
-/* Видео */
+/* Компактное резкое видео (~×0.5 прежней площади) */
 .video-stage {
   position: relative;
-  flex: 1;
-  min-height: 280px;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 300px;
+  margin: 0 auto;
   background: #080b10;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -180,37 +187,70 @@ body {
   display: grid;
   place-items: center;
 }
-.video-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.video-placeholder { text-align: center; color: var(--muted); }
+.main-grid.video-large .video-stage {
+  max-height: 520px;
+}
+.video-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  image-rendering: auto;
+}
+.video-placeholder { text-align: center; color: var(--muted); padding: 12px; }
+.video-placeholder p { margin: 0 0 4px; font-weight: 600; }
 .video-grid {
   position: absolute;
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(to right, rgba(56, 189, 248, 0.18) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(56, 189, 248, 0.18) 1px, transparent 1px);
+    linear-gradient(to right, rgba(56, 189, 248, 0.2) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 189, 248, 0.2) 1px, transparent 1px);
   background-size: 33.33% 33.33%;
 }
 .video-hud {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  top: 6px;
+  left: 6px;
+  right: 6px;
   display: flex;
   justify-content: space-between;
   font-family: ui-monospace, monospace;
-  font-size: 11px;
-  color: #e6edf5;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  font-size: 10px;
+  color: #f1f5f9;
+  background: rgba(8, 11, 16, 0.48);
+  padding: 2px 6px;
+  border-radius: 5px;
   pointer-events: none;
 }
+
+/* Мини-лента скриншотов */
+.shots-box {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  display: grid;
+  gap: 5px;
+}
+.shots-head { display: flex; justify-content: space-between; align-items: center; }
+.shots-strip { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-height: 44px; }
+.shot-thumb {
+  width: 72px;
+  height: 54px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+  display: block;
+}
+.shot-thumb:hover { border-color: var(--accent); }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .toolbar.slim { justify-content: space-between; }
 
 /* Правая панель управления */
-.horizon-row { display: flex; align-items: center; gap: 12px; }
+.horizon-row { display: flex; align-items: center; gap: 16px; }
 #horizon-canvas {
+  width: 190px;
+  height: 190px;
   border-radius: 50%;
   border: 2px solid var(--border);
   background: #0b1220;
@@ -218,11 +258,22 @@ body {
 }
 .telemetry-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px 10px;
-  font-size: 12px;
+  grid-template-columns: repeat(3, minmax(96px, 1fr));
+  gap: 8px;
   flex: 1;
 }
+.metric {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 2px;
+}
+.metric b { font-size: 16px; font-weight: 700; }
+.metric b.val-ok { color: #4ade80; }
+.metric b.val-warn { color: #fbbf24; }
+.metric b.val-danger { color: #f87171; }
 .mode-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .arm-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 
@@ -237,6 +288,9 @@ body {
   background: radial-gradient(circle, var(--panel-alt) 0%, #0d131a 100%);
   border: 2px solid var(--border);
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   cursor: grab;
 }
 .stick-pad::before,
@@ -313,7 +367,121 @@ body {
 }
 .warn-text { color: #fbbf24; font-size: 12px; margin: 0; }
 
+/* Мобильная панель вкладок — на десктопе скрыта */
+.mob-tabs { display: none; }
+
 @media (max-width: 960px) {
-  .main-grid { grid-template-columns: 1fr; }
+  .main-grid,
+  .main-grid.video-large { grid-template-columns: 1fr; }
   .app-shell { grid-template-rows: auto auto 180px; }
+}
+
+/* Мобильный портретный режим (телефон вертикально): видео + кнопки + стики на одном экране */
+@media (max-width: 720px) {
+  html, body { overflow-x: hidden; -webkit-tap-highlight-color: transparent; }
+  .app-shell {
+    min-height: 100dvh;
+    grid-template-rows: auto 1fr auto;
+    gap: 6px;
+    padding: 6px 6px calc(58px + env(safe-area-inset-bottom));
+  }
+  .topbar { padding: 6px 8px; gap: 6px; }
+  .topbar-left { width: 100%; justify-content: flex-start; gap: 5px; }
+  .topbar-right { width: 100%; justify-content: space-between; gap: 4px; }
+  .topbar-right .stat { font-size: 10px; }
+  .topbar-right .btn { padding: 6px 8px; font-size: 11px; }
+  .badge { padding: 2px 6px; font-size: 10px; }
+  .title { font-size: 13px; margin-right: 2px; }
+
+  .main-grid { gap: 6px; }
+  .panel { padding: 7px; gap: 6px; }
+  .panel-head { gap: 5px; font-size: 12px; }
+  #btn-video-size { display: none; }
+
+  .video-stage { max-height: 205px; border-radius: 6px; }
+  .video-hud { font-size: 9px; padding: 2px 5px; }
+  .toolbar { gap: 4px; }
+  .toolbar .btn-sm { padding: 6px 7px; font-size: 10px; }
+  .toolbar .small { display: none; }
+
+  /* Компактный авиагоризонт + сетка 3×2 телеметрии */
+  .horizon-row { gap: 8px; }
+  #horizon-canvas { width: 98px; height: 98px; }
+  .telemetry-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .metric { padding: 4px 6px; border-radius: 6px; }
+  .metric .small { font-size: 9px; }
+  .metric b { font-size: 12px; }
+
+  .mode-row { gap: 4px; }
+  .mode-row .btn-sm { padding: 6px 2px; font-size: 10px; }
+  .arm-row { gap: 6px; }
+  .arm-row .btn-lg { padding: 10px 6px; font-size: 12px; min-height: 44px; }
+  #arm-hint { font-size: 10px; text-align: center; }
+
+  /* Два удобных стика под большие пальцы */
+  .sticks-row { justify-content: space-between; padding: 4px 6px 0; gap: 8px; }
+  .stick-pad { width: min(41vw, 152px); height: min(41vw, 152px); }
+  .stick-knob { width: 38px; height: 38px; }
+  .stick-label { font-size: 10px; }
+
+  /* Вкладки внизу: Пульт / Снимки / Журнал */
+  .mob-tabs {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    z-index: 20;
+  }
+  .mob-tab-btn {
+    background: var(--panel-alt);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 6px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .mob-tab-btn.is-active {
+    background: var(--accent);
+    color: var(--accent-text);
+    border-color: transparent;
+  }
+
+  /* Видимость секций по выбранной мобильной вкладке */
+  .app-shell.mob-tab-pilot .shots-box,
+  .app-shell.mob-tab-pilot .log-panel { display: none; }
+
+  .app-shell.mob-tab-shots .control-panel,
+  .app-shell.mob-tab-shots .log-panel { display: none; }
+  .app-shell.mob-tab-shots .shots-strip { min-height: 90px; }
+  .app-shell.mob-tab-shots .shot-thumb { width: 104px; height: 78px; }
+
+  .app-shell.mob-tab-log .main-grid { display: none; }
+  .app-shell.mob-tab-log .log-panel { min-height: calc(100dvh - 180px); }
+}
+
+/* Мобильный ландшафтный режим (как FPV-пульт: видео сверху/центр, стики по бокам) */
+@media (max-height: 540px) and (pointer: coarse) {
+  .app-shell {
+    padding: 4px 6px 4px;
+    gap: 4px;
+    grid-template-rows: auto 1fr;
+  }
+  .mob-tabs, .log-panel, .shots-box, #arm-hint, .toolbar .small { display: none !important; }
+  .topbar { padding: 4px 8px; }
+  .main-grid {
+    grid-template-columns: minmax(210px, 38vw) minmax(0, 1fr);
+    gap: 6px;
+  }
+  .video-stage { max-height: 58vh; }
+  #horizon-canvas { width: 84px; height: 84px; }
+  .metric b { font-size: 11px; }
+  .stick-pad { width: 116px; height: 116px; }
+  .arm-row .btn-lg { padding: 6px 6px; min-height: 36px; font-size: 11px; }
 }

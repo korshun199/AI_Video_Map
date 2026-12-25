@@ -2,9 +2,12 @@
 <html lang="ru" data-theme="dark_aviation">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0f141b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Маша Т16 v.1.0 — Веб-пульт</title>
-  <link rel="stylesheet" href="static/style.css">
+  <link rel="stylesheet" href="static/style.css?v=3">
 </head>
 <body>
   <!-- Экран входа по паролю (cookie-сессия) -->
@@ -28,7 +31,7 @@
   </section>
 
   <!-- Основной интерфейс пульта -->
-  <div id="app-view" class="app-shell" hidden>
+  <div id="app-view" class="app-shell mob-tab-pilot" hidden>
     <header class="topbar">
       <div class="topbar-left">
         <span class="logo-dot" aria-hidden="true">✦</span>
@@ -51,13 +54,20 @@
     </header>
 
     <main class="main-grid">
-      <!-- Левая колонка: видео, HUD, управление камерой -->
-      <section class="panel video-panel">
+      <!-- Левая колонка: компактное резкое видео (~×0.5 площади), HUD и снимки -->
+      <section id="video-panel" class="panel video-panel">
+        <div class="panel-head">
+          <strong>Камера</strong>
+          <span id="badge-video" class="badge badge-off">НЕТ ПОТОКА</span>
+          <span class="spacer"></span>
+          <span id="video-age" class="muted mono small">возраст: —</span>
+          <button class="btn btn-sm btn-ghost" id="btn-video-size" title="Уменьшить или развернуть окно видео">Крупно</button>
+        </div>
         <div class="video-stage">
           <img id="video-img" alt="Видеопоток с камеры БПЛА" hidden>
           <div id="video-placeholder" class="video-placeholder">
             <p>Нет активного видеопотока</p>
-            <small class="muted">Нажмите «Подключить» и выберите профиль камеры</small>
+            <small class="muted">Подключитесь и выберите PPP / LTE / HD</small>
           </div>
           <div id="video-grid" class="video-grid" hidden></div>
           <div id="video-hud" class="video-hud">
@@ -66,28 +76,39 @@
           </div>
         </div>
         <div class="toolbar">
-          <button class="btn btn-sm" data-video="ppp">PPP 320×240</button>
-          <button class="btn btn-sm" data-video="lte">LTE 240k</button>
-          <button class="btn btn-sm" data-video="wifi">Wi-Fi HD</button>
-          <button class="btn btn-sm" data-video="cycle">Сменить профиль</button>
-          <button class="btn btn-sm" id="btn-shot">Скриншот</button>
-          <button class="btn btn-sm" id="btn-esp-led">Светофор ESP: <span id="esp-state">—</span></button>
+          <button class="btn btn-sm video-prof-btn" data-video="ppp">PPP 320×240</button>
+          <button class="btn btn-sm video-prof-btn" data-video="lte">LTE 240k</button>
+          <button class="btn btn-sm video-prof-btn" data-video="hd">HD 640×480</button>
+          <button class="btn btn-sm btn-ghost" data-video="off">Стоп</button>
           <span class="spacer"></span>
-          <span id="video-meta" class="muted mono">кадров: 0</span>
+          <button class="btn btn-sm" id="btn-shot">Скриншот</button>
+        </div>
+        <div class="toolbar slim">
+          <button class="btn btn-sm" id="btn-esp-led">Светофор ESP: <span id="esp-state">—</span></button>
+          <span id="video-meta" class="muted mono small">кадров: 0</span>
+        </div>
+        <div class="shots-box">
+          <div class="shots-head">
+            <span class="muted small">Последние снимки</span>
+            <button class="btn btn-sm btn-ghost" id="btn-refresh-shots">↻</button>
+          </div>
+          <div id="shots-strip" class="shots-strip">
+            <span class="muted small">Снимков пока нет</span>
+          </div>
         </div>
       </section>
 
-      <!-- Правая колонка: авиагоризонт, режимы, ARM/E-STOP, стики -->
+      <!-- Правая колонка: HiDPI авиагоризонт, телеметрия, режимы, ARM/E-STOP, стики -->
       <section class="panel control-panel">
         <div class="horizon-row">
-          <canvas id="horizon-canvas" width="160" height="160" aria-label="Авиагоризонт"></canvas>
+          <canvas id="horizon-canvas" width="190" height="190" aria-label="Авиагоризонт"></canvas>
           <div class="telemetry-grid mono">
-            <div><span class="muted">Крен:</span> <b id="t-roll">0.0°</b></div>
-            <div><span class="muted">Тангаж:</span> <b id="t-pitch">0.0°</b></div>
-            <div><span class="muted">Курс:</span> <b id="t-yaw">0.0°</b></div>
-            <div><span class="muted">Высота:</span> <b id="t-alt">0.00 м</b></div>
-            <div><span class="muted">Напр.:</span> <b id="t-volt">0.00 В</b></div>
-            <div><span class="muted">Ток:</span> <b id="t-amp">0.00 А</b></div>
+            <div class="metric"><span class="muted small">Крен</span><b id="t-roll">0.0°</b></div>
+            <div class="metric"><span class="muted small">Тангаж</span><b id="t-pitch">0.0°</b></div>
+            <div class="metric"><span class="muted small">Курс</span><b id="t-yaw">0.0°</b></div>
+            <div class="metric"><span class="muted small">Высота</span><b id="t-alt">0.00 м</b></div>
+            <div class="metric"><span class="muted small">Напряжение</span><b id="t-volt">0.00 В</b></div>
+            <div class="metric"><span class="muted small">Ток</span><b id="t-amp">0.00 А</b></div>
           </div>
         </div>
 
@@ -138,6 +159,12 @@
       </div>
       <div id="event-log" class="log-body mono"></div>
     </footer>
+    <!-- Мобильная панель вкладок (видна только на узких экранах) -->
+    <nav class="mob-tabs" aria-label="Мобильная навигация">
+      <button type="button" class="mob-tab-btn is-active" data-mob-tab="pilot">Пульт</button>
+      <button type="button" class="mob-tab-btn" data-mob-tab="shots">Снимки</button>
+      <button type="button" class="mob-tab-btn" data-mob-tab="log">Журнал</button>
+    </nav>
   </div>
 
   <!-- Модальное окно ТЕСТ -->
@@ -182,7 +209,7 @@
           <select id="set-theme"><option value="dark_aviation">Тёмная (авиационная)</option><option value="light">Светлая</option></select>
         </label>
         <label class="field"><span>Стартовый профиль видео</span>
-          <select id="set-vprof"><option value="ppp">ppp</option><option value="lte">lte</option><option value="wifi">wifi</option></select>
+          <select id="set-vprof"><option value="ppp">ppp (320×240, 32k)</option><option value="lte">lte (320×240, 240k)</option><option value="hd">hd (640×480, 600k)</option><option value="off">off (выключено)</option></select>
         </label>
       </div>
       <div class="row">
@@ -199,8 +226,8 @@
     </form>
   </dialog>
 
-  <script src="static/controls.js"></script>
-  <script src="static/dialogs.js"></script>
-  <script src="static/app.js"></script>
+  <script src="static/controls.js?v=3"></script>
+  <script src="static/dialogs.js?v=3"></script>
+  <script src="static/app.js?v=3"></script>
 </body>
 </html>

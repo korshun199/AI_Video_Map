@@ -1,0 +1,21 @@
+[Unit]
+Description=AI_Video_Map1 Бортовой агент управления (UDP 14600 <-> TBF81)
+After=network-online.target wg-quick@wg-drone.service opi-esp32-ppp.service
+Wants=network-online.target wg-quick@wg-drone.service
+
+[Service]
+Type=simple
+User=orangepi
+SupplementaryGroups=dialout video
+WorkingDirectory=/home/work/AI_Video_Map1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/work/AI_Video_Map1/tmp/venv/bin/python3 -B -u /home/work/AI_Video_Map1/remote/drone_agent.py --fc /dev/ttyS4 --baud 57600 --listen-host 0.0.0.0 --listen-port 14600 --watchdog 0.8 --on-watchdog release --tlm-hz 10 --override-hz 20 --video-device /dev/video0 --video-port 14610
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -9,10 +9,12 @@
 **Главная задача сейчас:** довести до ума **удалённое управление и веб-пульт на VPS** (`vd/` + `remote/`), проверить связку `OPi5 ↔ TBF81` на столе без винтов и перейти к USB LTE и тестам Этапа 1.
 
 - **Веб-пульт на VPS (`vd/`):**
-  - **В БОЮ (25.12.2026):** **`https://systemio.ru/vd/`** (`HTTP 200`), служба `aivm-vd.service` (`enabled`, `active`, `127.0.0.1:8092`), `ffmpeg` (`/usr/bin/ffmpeg`) установлен, `nginx` проксирует `/vd/`, `/vd/ws`, `/vd/video.mjpg` (бэкап в `/home/work/backups/`). Деплой: `./run vd-deploy`, включение на VPS: `/home/work/run`.
-  - Задачи 1–5 **готовы** (`11/11` тестов локально, `9/9` на VPS `OK`, DOM-аудит `76/76`, `node --check` `OK`): [vd/db.py](vd/db.py), [vd/drone_bridge.py](vd/drone_bridge.py), [vd/video_bridge.py](vd/video_bridge.py), [vd/server.py](vd/server.py), [vd/static/](vd/static/), [vd/deploy/](vd/deploy/).
+  - **В БОЮ (25.12.2026):** **`https://systemio.ru/vd/`** (`HTTP 200`, `style.css?v=3`), служба `aivm-vd.service` (`enabled`, `active`, `127.0.0.1:8092`), `ffmpeg` (`/usr/bin/ffmpeg`) установлен, `nginx` проксирует `/vd/`, `/vd/ws`, `/vd/video.mjpg` (бэкап в `/home/work/backups/`). Деплой: `./run vd-deploy`, управление на VPS: `/home/work/run` (копия в [vd/deploy/vps_run](vd/deploy/vps_run)).
+  - **Качество и мобильный интерфейс (готово и выкачено):** компактное окно видео (`4:3`, до `440×300 px`, кнопка `Крупно/Компактно`), фикс профиля `hd` вместо `wifi`, `quality=3` и `fifo_size=262144` в [vd/video_bridge.py](vd/video_bridge.py), HiDPI авиагоризонт `190×190`, мини-лента скриншотов, мобильная адаптация (портрет с вкладками `Пульт`/`Снимки`/`Журнал` и ландшафт FPV) и мультитач-стики по `pointerId` в [vd/static/controls.js](vd/static/controls.js).
+  - **Синхронизация 3 узлов (25.12.2026, SHA-256):** Ноут ↔ VPS (`17/17` файлов `vd/`, `diffs=0`), Ноут ↔ БК `OPi5` (`remote/__init__.py`, `drone_agent.py`, `protocol.py`, `video_tx.py` — `MATCH`; копия юнита в [remote/aivm-drone-agent.service](remote/aivm-drone-agent.service)).
+  - **Проверки:** `11/11` локально, `9/9` на VPS `OK`, DOM-аудит `83/81/0`, `node --check` `OK`.
   - **Среда ПК:** `inotify` поднят до `524288` / `1024` (`./run fix-inotify`, `/etc/sysctl.d/99-inotify.conf`).
-  - **Следующий шаг:** живой тест через `https://systemio.ru/vd/` (сменить тестовый пароль `1111` в Настройках!) + связка с `OPi5`/`TBF81` без винтов.
+  - **Следующий шаг:** сменить тестовый пароль `1111` в Настройках, перезапустить `aivm-vd.service` (`/home/work/run restart` для активации `quality=3`) и пройти сквозной тест `https://systemio.ru/vd/ ↔ OPi5 ↔ TBF81` без винтов.
 - **Удалённое управление (`remote/`):** работает и проверено вживую по Wi-Fi/`ppp0` без `TBF81` (подробности ниже).
 - **Стенд `OPi5 ↔ TBF81`:** Этап 0 и сухой стенд Этапа 1 готовы; ждём подключения `TBF81` без винтов для сквозного теста через пульт/VPS.
 

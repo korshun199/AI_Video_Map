@@ -22,7 +22,8 @@
     const rightKnob = rightPad ? rightPad.querySelector(".stick-knob") : null;
     const leftLabel = options.leftLabel;
     const rightLabel = options.rightLabel;
-    // Флаг активного перетаскивания левого/правого стика.
+    // Активные идентификаторы касаний для раздельного мультитача двумя пальцами.
+    const activePointers = { left: null, right: null };
     const dragging = { left: false, right: false };
     // Колбэки отправки осей и аварийной остановки.
     const onSend = options.onSend || function () {};
@@ -78,20 +79,26 @@
       render();
     }
 
-    // Подключает pointer-события (мышь и тач) к площадке стика.
+    // Подключает pointer-события (мышь и мультитач двумя пальцами) к площадке стика.
     function bindPad(side, pad) {
       if (!pad) return;
       pad.addEventListener("pointerdown", function (ev) {
+        if (activePointers[side] !== null) return;
+        ev.preventDefault();
+        activePointers[side] = ev.pointerId;
         dragging[side] = true;
-        pad.setPointerCapture(ev.pointerId);
+        try { pad.setPointerCapture(ev.pointerId); } catch (_err) {}
         applyPointer(side, pad, ev.clientX, ev.clientY);
       });
       pad.addEventListener("pointermove", function (ev) {
-        if (!dragging[side]) return;
+        if (activePointers[side] !== ev.pointerId) return;
+        ev.preventDefault();
         applyPointer(side, pad, ev.clientX, ev.clientY);
       });
-      function release() {
+      function release(ev) {
+        if (ev && activePointers[side] !== null && activePointers[side] !== ev.pointerId) return;
         if (!dragging[side]) return;
+        activePointers[side] = null;
         dragging[side] = false;
         // Пружинный возврат: yaw/roll/pitch в 0, газ оставляем как есть для плавности.
         if (side === "left") {
@@ -104,6 +111,7 @@
       }
       pad.addEventListener("pointerup", release);
       pad.addEventListener("pointercancel", release);
+      pad.addEventListener("lostpointercapture", release);
     }
 
     // Проверяет, находится ли фокус в текстовом поле ввода.
@@ -148,6 +156,8 @@
 
     window.addEventListener("blur", function () {
       pressedKeys.clear();
+      activePointers.left = null;
+      activePointers.right = null;
       dragging.left = false;
       dragging.right = false;
       axes.yaw = 0;

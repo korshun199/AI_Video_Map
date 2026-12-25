@@ -2,6 +2,37 @@
 (function (global) {
   "use strict";
 
+  // Загружает мини-ленту последних скриншотов с сервера.
+  async function loadScreenshots(app) {
+    const strip = app.$("shots-strip");
+    if (!strip) return;
+    try {
+      const res = await app.apiFetch("api/screenshots?limit=4");
+      const items = res.screenshots || [];
+      strip.innerHTML = "";
+      if (!items.length) {
+        const empty = document.createElement("span");
+        empty.className = "muted small";
+        empty.textContent = "Снимков пока нет";
+        strip.appendChild(empty);
+        return;
+      }
+      items.forEach(function (rec) {
+        const link = document.createElement("a");
+        link.href = "api/screenshots/" + rec.id;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.title = "#" + rec.id + " · " + (rec.created_at || "");
+        const img = document.createElement("img");
+        img.className = "shot-thumb";
+        img.src = "api/screenshots/" + rec.id;
+        img.alt = "Скриншот #" + rec.id;
+        link.appendChild(img);
+        strip.appendChild(link);
+      });
+    } catch (_err) {}
+  }
+
   // Загружает журнал событий с сервера и рисует его в нижней панели.
   async function loadEvents(app) {
     const box = app.$("event-log");
@@ -141,9 +172,34 @@
       try {
         const res = await app.apiFetch("api/screenshots", { method: "POST", body: { note: "web" } });
         app.logLocal("OK", "Скриншот сохранён (#" + res.screenshot.id + ")");
+        loadScreenshots(app);
       } catch (err) {
         app.logLocal("ERROR", "Скриншот не сохранён: " + err.message);
       }
+    });
+
+    // Переключение размера окна видео (Компактно / Крупно).
+    $("btn-video-size").addEventListener("click", function () {
+      const grid = document.querySelector(".main-grid");
+      if (!grid) return;
+      const large = grid.classList.toggle("video-large");
+      $("btn-video-size").textContent = large ? "Компактно" : "Крупно";
+    });
+    $("btn-refresh-shots").addEventListener("click", function () { loadScreenshots(app); });
+
+    // Мобильные нижние вкладки: Пульт / Снимки / Журнал.
+    const appShell = $("app-view");
+    document.querySelectorAll("[data-mob-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const tab = btn.getAttribute("data-mob-tab");
+        appShell.classList.remove("mob-tab-pilot", "mob-tab-shots", "mob-tab-log");
+        appShell.classList.add("mob-tab-" + tab);
+        document.querySelectorAll("[data-mob-tab]").forEach(function (b) {
+          b.classList.toggle("is-active", b === btn);
+        });
+        if (tab === "shots") loadScreenshots(app);
+        if (tab === "log") loadEvents(app);
+      });
     });
 
     // Светофор ESP32.
@@ -260,6 +316,7 @@
     });
 
     loadEvents(app);
+    loadScreenshots(app);
   }
 
   global.initVdDialogs = initVdDialogs;

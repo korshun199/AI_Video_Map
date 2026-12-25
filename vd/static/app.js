@@ -80,61 +80,82 @@
     if (grid) grid.hidden = !app.settings.show_grid;
   }
 
-  // Рисует авиагоризонт на canvas по крену (roll) и тангажу (pitch) в градусах.
+  // Рисует чёткий HiDPI авиагоризонт на canvas по крену (roll) и тангажу (pitch).
   function drawHorizon(rollDeg, pitchDeg) {
     const canvas = $("horizon-canvas");
     if (!canvas) return;
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const size = 190;
+    if (canvas.width !== Math.round(size * dpr) || canvas.height !== Math.round(size * dpr)) {
+      canvas.width = Math.round(size * dpr);
+      canvas.height = Math.round(size * dpr);
+    }
     const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    const r = w / 2;
+    const r = size / 2;
 
     ctx.save();
-    ctx.clearRect(0, 0, w, h);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
     ctx.beginPath();
-    ctx.arc(r, r, r - 2, 0, Math.PI * 2);
+    ctx.arc(r, r, r - 3, 0, Math.PI * 2);
     ctx.clip();
 
     ctx.translate(r, r);
     ctx.rotate((-rollDeg * Math.PI) / 180);
-    const pitchPx = Math.max(-55, Math.min(55, pitchDeg * 1.8));
+    const pitchPx = Math.max(-62, Math.min(62, pitchDeg * 2.1));
 
     // Небо и земля.
-    ctx.fillStyle = "#1d4f7a";
-    ctx.fillRect(-w, -h * 2 + pitchPx, w * 2, h * 2);
-    ctx.fillStyle = "#5c3d24";
-    ctx.fillRect(-w, pitchPx, w * 2, h * 2);
+    ctx.fillStyle = "#195180";
+    ctx.fillRect(-size, -size * 2 + pitchPx, size * 2, size * 2);
+    ctx.fillStyle = "#5c3b21";
+    ctx.fillRect(-size, pitchPx, size * 2, size * 2);
 
     // Линия горизонта и риски тангажа.
-    ctx.strokeStyle = "#e6edf5";
+    ctx.strokeStyle = "#f1f5f9";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(-w, pitchPx);
-    ctx.lineTo(w, pitchPx);
+    ctx.moveTo(-size, pitchPx);
+    ctx.lineTo(size, pitchPx);
     ctx.stroke();
 
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(230,237,245,0.6)";
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = "rgba(241,245,249,0.72)";
+    ctx.fillStyle = "rgba(241,245,249,0.8)";
+    ctx.font = "9px ui-monospace, monospace";
     [-20, -10, 10, 20].forEach(function (deg) {
-      const y = pitchPx - deg * 1.8;
+      const y = pitchPx - deg * 2.1;
+      const half = Math.abs(deg) === 20 ? 24 : 15;
       ctx.beginPath();
-      ctx.moveTo(-18, y);
-      ctx.lineTo(18, y);
+      ctx.moveTo(-half, y);
+      ctx.lineTo(half, y);
       ctx.stroke();
+      ctx.fillText(String(deg), half + 4, y + 3);
     });
     ctx.restore();
 
-    // Неподвижная метка самолёта в центре.
+    // Дуга углов крена и неподвижная метка самолёта.
     ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = "rgba(241,245,249,0.45)";
+    ctx.lineWidth = 1.2;
+    [-45, -30, -15, 0, 15, 30, 45].forEach(function (ang) {
+      const rad = ((ang - 90) * Math.PI) / 180;
+      const r1 = r - 11;
+      const r2 = r - 4;
+      ctx.beginPath();
+      ctx.moveTo(r + Math.cos(rad) * r1, r + Math.sin(rad) * r1);
+      ctx.lineTo(r + Math.cos(rad) * r2, r + Math.sin(rad) * r2);
+      ctx.stroke();
+    });
     ctx.strokeStyle = "#fbbf24";
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
-    ctx.moveTo(r - 24, r);
-    ctx.lineTo(r - 6, r);
-    ctx.moveTo(r + 6, r);
-    ctx.lineTo(r + 24, r);
-    ctx.moveTo(r, r - 3);
-    ctx.lineTo(r, r + 3);
+    ctx.moveTo(r - 30, r);
+    ctx.lineTo(r - 8, r);
+    ctx.moveTo(r + 8, r);
+    ctx.lineTo(r + 30, r);
+    ctx.moveTo(r, r - 4);
+    ctx.lineTo(r, r + 4);
     ctx.stroke();
     ctx.restore();
   }
@@ -199,6 +220,9 @@
     $("t-yaw").textContent = yaw.toFixed(1) + "°";
     $("t-alt").textContent = alt.toFixed(2) + " м";
     $("t-volt").textContent = Number(tlm.batt_v || 0).toFixed(2) + " В";
+    const voltEl = $("t-volt");
+    const bv = Number(tlm.batt_v || 0);
+    voltEl.className = bv <= 0.1 ? "" : (bv < 21.0 ? "val-danger" : (bv < 22.2 ? "val-warn" : "val-ok"));
     $("t-amp").textContent = Number(tlm.batt_a || 0).toFixed(2) + " А";
     drawHorizon(roll, pitch);
 
@@ -209,6 +233,21 @@
     $("hud-rp").textContent = "R " + roll.toFixed(1) + "° / P " + pitch.toFixed(1) + "°";
     $("hud-fps").textContent = Number(vid.fps || 0).toFixed(1) + " fps";
     $("video-meta").textContent = "кадров: " + Number(vid.frames_rx || 0) + (s.video_profile ? " · " + s.video_profile : "");
+    $("video-age").textContent = "возраст: " + (vid.age_ms != null ? vid.age_ms + " мс" : "—");
+    const vBadge = $("badge-video");
+    if (vid.active) {
+      vBadge.textContent = "LIVE " + Number(vid.fps || 0).toFixed(0) + " FPS";
+      vBadge.className = "badge badge-ok";
+    } else if (vid.running) {
+      vBadge.textContent = "ЖДЁМ КАДР";
+      vBadge.className = "badge badge-warn";
+    } else {
+      vBadge.textContent = "НЕТ ПОТОКА";
+      vBadge.className = "badge badge-off";
+    }
+    document.querySelectorAll(".video-prof-btn").forEach(function (btn) {
+      btn.classList.toggle("is-active", btn.getAttribute("data-video") === s.video_profile);
+    });
     $("esp-state").textContent = s.esp_led_state || "—";
     syncVideoStream(vid.active, vid.running);
 

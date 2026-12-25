@@ -50,7 +50,7 @@ class VideoBridgeTests(unittest.TestCase):
         cmd = build_ffmpeg_mjpeg_cmd("10.77.0.1", 14610, quality=6)
         self.assertIn("mpegts", cmd)
         self.assertIn("mjpeg", cmd)
-        self.assertIn("udp://10.77.0.1:14610?fifo_size=65536&overrun_nonfatal=1", cmd)
+        self.assertIn("udp://10.77.0.1:14610?fifo_size=262144&overrun_nonfatal=1", cmd)
 
         with self.assertRaises(ValueError):
             build_ffmpeg_mjpeg_cmd("0.0.0.0", 70000)

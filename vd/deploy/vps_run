@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Единый скрипт запуска веб-пульта «Маша Т16 v.1.0» на VPS.
+# Запуск: /home/work/run [enable|status|restart|help]
+set -euo pipefail
+
+# Цвета для понятного вывода.
+GREEN="\033[0;32m"
+YELLOW="\033[1;33m"
+RED="\033[0;31m"
+CYAN="\033[0;36m"
+RESET="\033[0m"
+
+APP_DIR="/home/work/aivm-vd"
+ENABLE_SCRIPT="${APP_DIR}/vd/deploy/enable_vps.sh"
+SERVICE_NAME="aivm-vd.service"
+ACTION="${1:-enable}"
+
+# Запускает команду от root (напрямую или через sudo).
+run_root() {
+    if [[ "$(id -u)" -eq 0 ]]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+case "${ACTION}" in
+    enable|install|start)
+        echo -e "${CYAN}[VD] Включаю автозапуск и https://systemio.ru/vd/...${RESET}"
+        echo -e "${YELLOW}[VD] Текущий пользователь: $(id -un). Если спросит пароль — введи пароль для sudo.${RESET}"
+        test -f "${ENABLE_SCRIPT}" || { echo -e "${RED}[ОШИБКА] Нет файла ${ENABLE_SCRIPT}${RESET}" >&2; exit 1; }
+        run_root bash "${ENABLE_SCRIPT}"
+        echo -e "${GREEN}[ГОТОВО] Открывай: https://systemio.ru/vd/${RESET}"
+        ;;
+    status)
+        echo -e "${CYAN}[VD] Статус ${SERVICE_NAME}:${RESET}"
+        systemctl is-enabled "${SERVICE_NAME}" 2>&1 || true
+        systemctl is-active "${SERVICE_NAME}" 2>&1 || true
+        curl -fsS http://127.0.0.1:8092/health && echo || echo -e "${RED}[ОШИБКА] Сервер 127.0.0.1:8092 не отвечает${RESET}"
+        ;;
+    restart)
+        echo -e "${CYAN}[VD] Перезапуск ${SERVICE_NAME}...${RESET}"
+        run_root systemctl restart "${SERVICE_NAME}"
+        sleep 1
+        curl -fsS http://127.0.0.1:8092/health && echo
+        ;;
+    help|-h|--help)
+        echo -e "${CYAN}Использование: /home/work/run [enable|status|restart]${RESET}"
+        echo "  enable  — (по умолчанию) ffmpeg, systemd-автозапуск и https://systemio.ru/vd/"
+        echo "  status  — проверить службу и http://127.0.0.1:8092/health"
+        echo "  restart — перезапустить aivm-vd.service"
+        ;;
+    *)
+        echo -e "${RED}[ОШИБКА] Неизвестное действие: ${ACTION}${RESET}" >&2
+        exit 1
+        ;;
+esac

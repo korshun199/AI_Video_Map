@@ -27,15 +27,19 @@ VIDEO_ACTIVE_STALE_MS = 2500
 def build_ffmpeg_mjpeg_cmd(
     bind_host: str,
     port: int,
-    quality: int = 5,
+    quality: int = 3,
     ffmpeg_bin: str = "ffmpeg",
 ) -> list[str]:
-    """Собирает команду `ffmpeg` для низкозадержечного декодирования UDP MPEG-TS в JPEG."""
+    """Собирает команду `ffmpeg` для низкозадержечного декодирования UDP MPEG-TS в JPEG.
+
+    quality=3 даёт заметно более чёткую картинку на мелком тексте и горизонте,
+    а fifo_size=262144 бережёт пиковые пакеты профиля HD (600 кбит/с).
+    """
     if not (1 <= int(port) <= 65535):
         raise ValueError(f"Некорректный UDP-порт приёма видео: {port}")
     q = max(2, min(31, int(quality)))
     host = bind_host.strip() or "0.0.0.0"
-    udp_url = f"udp://{host}:{int(port)}?fifo_size=65536&overrun_nonfatal=1"
+    udp_url = f"udp://{host}:{int(port)}?fifo_size=262144&overrun_nonfatal=1"
     return [
         ffmpeg_bin,
         "-hide_banner",
@@ -44,8 +48,8 @@ def build_ffmpeg_mjpeg_cmd(
         "-fflags", "nobuffer",
         "-flags", "low_delay",
         "-strict", "experimental",
-        "-analyzeduration", "250000",
-        "-probesize", "65536",
+        "-analyzeduration", "350000",
+        "-probesize", "131072",
         "-f", "mpegts",
         "-i", udp_url,
         "-an",
