@@ -181,6 +181,68 @@
     app.lastVideoActive = !!active;
   }
 
+  // Рисует наглядную табличку диагностики датчиков, FC, камеры и рамы в окне ТЕСТ.
+  function renderDiagSummary(diag) {
+    const grid = $("diag-summary");
+    const note = $("diag-note");
+    if (!grid || !diag || !diag.data) return;
+    const d = diag.data;
+    const fc = d.fc || {};
+    const opi = d.opi || {};
+    const sens = d.sens || {};
+    const frame = d.frame || {};
+    const rows = [
+      ["FC", fc.ok ? "OK" : "НЕТ", fc.ok ? "st-ok" : "st-err"],
+      ["ARM", fc.arm ? "ARMED" : "DISARM", fc.arm ? "st-err" : "st-ok"],
+      ["АКБ", fc.v != null ? Number(fc.v).toFixed(2) + " В" : "—", fc.ok ? "st-ok" : "st-na"],
+      ["Камера OPi", opi.cam ? "OK" : "НЕТ", opi.cam ? "st-ok" : "st-err"],
+      ["Temp OPi", opi.t != null ? Number(opi.t).toFixed(1) + "°C" : "—", "st-ok"],
+      ["Рама", frame.cls != null ? "cls=" + frame.cls + " t=" + frame.type : "—", frame.cls === 1 ? "st-ok" : "st-na"],
+    ];
+    ["gyro", "acc", "mag", "baro", "ahrs", "prearm"].forEach(function (k) {
+      const v = String(sens[k] || "na");
+      const cls = v === "ok" ? "st-ok" : (v === "fail" || v === "err" ? "st-err" : "st-na");
+      rows.push([k.toUpperCase(), v.toUpperCase(), cls]);
+    });
+    grid.innerHTML = "";
+    rows.forEach(function (item) {
+      const cell = document.createElement("div");
+      cell.className = "diag-cell";
+      const lbl = document.createElement("span");
+      lbl.className = "muted";
+      lbl.textContent = item[0];
+      const val = document.createElement("span");
+      val.className = item[2];
+      val.textContent = item[1];
+      cell.appendChild(lbl);
+      cell.appendChild(val);
+      grid.appendChild(cell);
+    });
+    if (note) {
+      const srv = Array.isArray(d.srv_raw) ? d.srv_raw.join("/") : "—";
+      note.textContent = (d.note ? d.note + " · " : "") + "SERVO1..4: " + srv;
+    }
+  }
+
+  // Обновляет живые полосы CH1..CH4 (1000..2000 мкс) по текущим осям моста.
+  function renderRcBars(axes) {
+    const a = axes || { roll: 0, pitch: 0, yaw: 0, throttle: 0 };
+    const vals = [
+      Math.round(1500 + Number(a.roll || 0) * 500),
+      Math.round(1500 + Number(a.pitch || 0) * 500),
+      Math.round(1000 + Number(a.throttle || 0) * 1000),
+      Math.round(1500 + Number(a.yaw || 0) * 500),
+    ];
+    vals.forEach(function (pwm, idx) {
+      const clamped = Math.max(1000, Math.min(2000, pwm));
+      const pct = ((clamped - 1000) / 1000) * 100;
+      const bar = $("rc-bar-" + (idx + 1));
+      const txt = $("rc-val-" + (idx + 1));
+      if (bar) bar.style.width = pct.toFixed(1) + "%";
+      if (txt) txt.textContent = String(clamped);
+    });
+  }
+
   // Обновляет весь интерфейс пульта по снимку состояния от сервера.
   function renderState(s) {
     if (!s) return;
@@ -251,27 +313,61 @@
     $("esp-state").textContent = s.esp_led_state || "—";
     syncVideoStream(vid.active, vid.running);
 
-    // Подсветка активного режима и подсказка ARM.
+    // Живые полосы RC PWM и счётчики пакетов.
+    renderRcBars(s.axes);
+    const meta = $("rc-link-meta");
+    if (meta) {
+      const age = tlm.rx_age_ms != null ? tlm.rx_age_ms + " мс" : "—";
+      const loss = tlm.rx_loss_pct != null ? tlm.rx_loss_pct + "%" : "—";
+      meta.textContent = "Пакеты: tx=" + Number(s.sent_ctrl || 0) + " · rx=" + Number(s.rx_tlm || 0) + " · age=" + age + " · loss=" + loss;
+    }
+
+    // Подсветка активного режима и умная блокировка ARM / DISARM / теста моторов.
     document.querySelectorAll(".mode-btn").forEach(function (btn) {
       btn.classList.toggle("is-active", btn.getAttribute("data-mode") === s.mode_name);
     });
+    const axThr = Number((s.axes || {}).throttle || 0);
     const armBtn = $("btn-arm");
+    const disarmBtn = $("btn-disarm");
+    const motorBtn = $("btn-motor-start");
+    const canArm = !!(s.connected && s.fc_ok && !s.armed && axThr <= 0.05);
+    armBtn.disabled = !canArm;
+    disarmBtn.disabled = !s.connected;
+    if (motorBtn) {
+      motorBtn.disabled = !(s.online && s.fc_ok && !s.armed && axThr <= 0.05);
+    }
+
     if (s.arm_confirm_pending) {
+      armBtn.disabled = false;
       armBtn.textContent = "ПОДТВЕРДИ (" + Number(s.arm_confirm_left_s || 0).toFixed(1) + "с)";
-      $("arm-hint").textContent = "Нажмите повторно для подтверждения ARM!";
+      $("arm-hint").textContent = "Нажмите ARM (или G) повторно для подтверждения!";
+    } else if (!s.connected) {
+      armBtn.textContent = "ARM";
+      $("arm-hint").textContent = "Сначала нажмите «Подключить» вверху.";
+    } else if (!s.fc_ok) {
+      armBtn.textContent = "ARM";
+      $("arm-hint").textContent = "ARM заблокирован: нет связи с полётником TBF81 (UART4).";
+    } else if (s.armed) {
+      armBtn.textContent = "ARMED";
+      $("arm-hint").textContent = "ВНИМАНИЕ: двигатели вооружены (ARMED). Стики активны!";
+    } else if (axThr > 0.05) {
+      armBtn.textContent = "ARM";
+      $("arm-hint").textContent = "ARM заблокирован: опустите газ (CH3) до 5% или ниже.";
     } else {
       armBtn.textContent = "ARM";
-      $("arm-hint").textContent = s.armed
-        ? "ВНИМАНИЕ: двигатели вооружены (ARMED)."
-        : "Двухшаговый ARM работает только при газе ≤ 5%.";
+      $("arm-hint").textContent = "Готово: двухшаговый ARM (кнопка или клавиша G).";
     }
 
     // Обновление диагностики в окне ТЕСТ, если она пришла с борта.
-    if (s.last_diag && $("diag-output")) {
-      $("diag-output").textContent = JSON.stringify(s.last_diag, null, 2);
+    if (s.last_diag) {
+      renderDiagSummary(s.last_diag);
+      if ($("diag-output")) {
+        $("diag-output").textContent = JSON.stringify(s.last_diag, null, 2);
+      }
     }
     if (s.last_motor && $("motor-result")) {
-      $("motor-result").textContent = "Последний тест мотора: " + JSON.stringify(s.last_motor);
+      const mData = s.last_motor.data || {};
+      $("motor-result").textContent = mData.msg || JSON.stringify(s.last_motor);
     }
   }
 
@@ -351,6 +447,11 @@
           apiFetch("api/estop", { method: "POST" })
             .then(function () { logLocal("WARN", "E-STOP активирован (Пробел)"); })
             .catch(function (e) { logLocal("ERROR", "Ошибка E-STOP: " + e.message); });
+        },
+        onArmKey: function () {
+          if (!wsSend({ type: "arm" })) {
+            logLocal("WARN", "WebSocket не подключён");
+          }
         },
       });
     }

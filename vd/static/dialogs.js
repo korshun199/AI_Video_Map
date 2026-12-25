@@ -214,9 +214,12 @@
     $("btn-esp-led").addEventListener("click", triggerEspLed);
     $("btn-esp-cycle").addEventListener("click", triggerEspLed);
 
-    // Окно ТЕСТ: диагностика и безопасная проверка моторов.
+    // Окно ТЕСТ: автоопрос датчиков при открытии и безопасная проверка моторов.
     $("btn-open-test").addEventListener("click", function () {
       $("dlg-test").showModal();
+      if (app.state.connected) {
+        app.apiFetch("api/test/diag", { method: "POST" }).catch(function () {});
+      }
     });
     $("btn-diag-sensors").addEventListener("click", async function () {
       try {

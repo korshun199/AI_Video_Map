@@ -317,6 +317,57 @@ body {
 }
 .stick-label { font-size: 11px; color: var(--muted); }
 
+/* Живые полосы RC PWM (CH1..CH4, 1000..2000 мкс) */
+.rc-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  font-size: 10px;
+}
+.rc-item {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  display: grid;
+  gap: 3px;
+}
+.rc-item span { color: var(--muted); }
+.rc-item b { font-size: 11px; text-align: right; }
+.rc-track {
+  height: 6px;
+  background: #0b1016;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.rc-fill {
+  height: 100%;
+  width: 50%;
+  background: var(--accent);
+  transition: width 40ms linear;
+}
+#rc-link-meta { text-align: center; }
+
+/* Наглядная табличка датчиков в окне ТЕСТ */
+.diag-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  font-size: 11px;
+}
+.diag-cell {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.diag-cell .st-ok { color: #4ade80; font-weight: 700; }
+.diag-cell .st-err { color: #f87171; font-weight: 700; }
+.diag-cell .st-na { color: var(--muted); }
+
 /* Журнал */
 .log-head { display: flex; align-items: center; gap: 10px; }
 .log-body {
@@ -423,6 +474,10 @@ body {
   .stick-pad { width: min(41vw, 152px); height: min(41vw, 152px); }
   .stick-knob { width: 38px; height: 38px; }
   .stick-label { font-size: 10px; }
+  .rc-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .rc-item { padding: 3px 5px; }
+  #rc-link-meta { font-size: 9px; }
+  .diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
   /* Вкладки внизу: Пульт / Снимки / Журнал */
   .mob-tabs {

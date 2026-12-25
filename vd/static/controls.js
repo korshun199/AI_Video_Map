@@ -25,9 +25,10 @@
     // Активные идентификаторы касаний для раздельного мультитача двумя пальцами.
     const activePointers = { left: null, right: null };
     const dragging = { left: false, right: false };
-    // Колбэки отправки осей и аварийной остановки.
+    // Колбэки отправки осей, аварийной остановки и клавиши ARM/DISARM.
     const onSend = options.onSend || function () {};
     const onEstop = options.onEstop || function () {};
+    const onArmKey = options.onArmKey || function () {};
 
     // Обновляет положение ручек стиков и текстовые подписи осей.
     function render() {
@@ -142,6 +143,11 @@
         ev.preventDefault();
         resetAxes(false);
         onEstop();
+        return;
+      }
+      if (ev.code === "KeyG" && !ev.repeat) {
+        ev.preventDefault();
+        onArmKey();
         return;
       }
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].indexOf(ev.code) >= 0) {

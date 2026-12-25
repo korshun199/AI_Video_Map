@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <title>Маша Т16 v.1.0 — Веб-пульт</title>
-  <link rel="stylesheet" href="static/style.css?v=3">
+  <link rel="stylesheet" href="static/style.css?v=4">
 </head>
 <body>
   <!-- Экран входа по паролю (cookie-сессия) -->
@@ -141,9 +141,17 @@
           </div>
         </div>
 
+        <div class="rc-bars mono" aria-label="Каналы RC PWM, уходящие на борт">
+          <div class="rc-item"><span>CH1 R</span><div class="rc-track"><div id="rc-bar-1" class="rc-fill"></div></div><b id="rc-val-1">1500</b></div>
+          <div class="rc-item"><span>CH2 P</span><div class="rc-track"><div id="rc-bar-2" class="rc-fill"></div></div><b id="rc-val-2">1500</b></div>
+          <div class="rc-item"><span>CH3 T</span><div class="rc-track"><div id="rc-bar-3" class="rc-fill"></div></div><b id="rc-val-3">1000</b></div>
+          <div class="rc-item"><span>CH4 Y</span><div class="rc-track"><div id="rc-bar-4" class="rc-fill"></div></div><b id="rc-val-4">1500</b></div>
+        </div>
+        <div id="rc-link-meta" class="muted small mono">Пакеты: tx=0 · rx=0 · age=— · loss=—</div>
+
         <div class="toolbar slim">
           <button id="btn-reset-axes" class="btn btn-sm">Сброс стиков</button>
-          <span class="muted small">Клавиатура: W/S газ · A/D курс · ↑↓←→ крен/тангаж · Пробел = E-STOP</span>
+          <span class="muted small">W/S газ · A/D курс · ↑↓←→ крен/тангаж · G = ARM/DISARM · Пробел = E-STOP</span>
         </div>
       </section>
     </main>
@@ -178,7 +186,14 @@
         <button id="btn-diag-sensors" class="btn btn-accent">Опрос датчиков (DIAG_SENSORS)</button>
         <button id="btn-esp-cycle" class="btn">Светофор ESP: цикл</button>
       </div>
-      <pre id="diag-output" class="diag-box mono">Ответ диагностики ещё не получен.</pre>
+      <div id="diag-summary" class="diag-grid mono">
+        <div class="muted small">Нажмите «Опрос датчиков» или дождитесь автоопроса...</div>
+      </div>
+      <div id="diag-note" class="muted small"></div>
+      <details>
+        <summary class="muted small">Сырой JSON диагностики</summary>
+        <pre id="diag-output" class="diag-box mono">Ответ диагностики ещё не получен.</pre>
+      </details>
       <hr>
       <p class="warn-text">Проверка моторов разрешена только при DISARM и со снятыми винтами!</p>
       <label class="check-row"><input id="chk-props-removed" type="checkbox"> Подтверждаю: пропеллеры сняты</label>
@@ -226,8 +241,8 @@
     </form>
   </dialog>
 
-  <script src="static/controls.js?v=3"></script>
-  <script src="static/dialogs.js?v=3"></script>
-  <script src="static/app.js?v=3"></script>
+  <script src="static/controls.js?v=4"></script>
+  <script src="static/dialogs.js?v=4"></script>
+  <script src="static/app.js?v=4"></script>
 </body>
 </html>
