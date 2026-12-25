@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import socket
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -14,9 +17,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from remote.drone_agent import DroneAgentCore
+from remote.drone_agent import (
+    DroneAgentCore,
+    EspLedController,
+    MavlinkAutoConnector,
+    VideoTxManager,
+)
 from remote.ground_app import GroundSession, monotonic_ms
 from remote.wg.gen_configs import WgConfigError, render_configs, validate_endpoint
+from remote.wg.install_drone_agent_service import build_unit_text, write_unit_file
 from remote.ground_inputs import (
     InputError,
     InputManager,
@@ -39,11 +48,24 @@ from remote.protocol import (
     SOURCE_KEYBOARD,
     SOURCE_RC_USB,
     SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_ESP_LED,
     SVC_CMD_MOTOR_TEST,
+    SVC_CMD_VIDEO_CTRL,
+    SVC_LED_GREEN,
+    SVC_LED_MAX_HZ,
+    SVC_LED_MAX_SEC,
+    SVC_LED_OFF,
+    SVC_LED_TEST,
     SVC_MOTOR_MAX_PCT,
+    SVC_STATUS_ERR,
     SVC_STATUS_OK,
+    SVC_VIDEO_LTE,
+    SVC_VIDEO_OFF,
+    SVC_VIDEO_PPP,
+    SVC_VIDEO_STATUS,
     TLM_FLAG_ARMED,
     TLM_FLAG_FC_OK,
+    TLM_FLAG_VIDEO_OK,
     ControlPacket,
     PingPacket,
     ProtocolError,
@@ -140,6 +162,41 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(tr_wrap.update(0xFFFFFFFF))
         self.assertTrue(tr_wrap.update(0))
         self.assertEqual(tr_wrap.lost, 0)
+
+    def test_sequence_tracker_resync_and_service_video_led_packets(self) -> None:
+        tr = SequenceTracker()
+        for seq in range(1, 200):
+            accepted, reset = tr.update_resync(seq, now=float(seq))
+            self.assertTrue(accepted)
+            self.assertFalse(reset)
+
+        # Одиночный старый пакет не сбрасывает сессию.
+        self.assertEqual(tr.update_resync(1, now=201.0), (False, False))
+        # Если переподключение запрещено — серия малых seq тоже отклоняется.
+        self.assertEqual(tr.update_resync(2, now=202.0, allow_restart=False), (False, False))
+
+        # Новая сессия (seq=1, потом seq=2) сбрасывает счётчики и принимается.
+        self.assertEqual(tr.update_resync(1, now=203.0), (False, False))
+        self.assertEqual(tr.update_resync(2, now=204.0), (True, True))
+        self.assertEqual(tr.resets, 1)
+        self.assertEqual(tr.received, 1)
+        self.assertEqual(tr.lost, 0)
+        self.assertEqual(tr.update_resync(3, now=205.0), (True, False))
+
+        # Проверка новых сервисных пакетов видео и светофора.
+        v_req = ServiceReqPacket(seq=5, ts_mono_ms=111, cmd=SVC_CMD_VIDEO_CTRL, arg1=SVC_VIDEO_LTE, arg2=1)
+        self.assertEqual(decode_packet(v_req.to_bytes()), v_req)
+        v_st = ServiceReqPacket(seq=6, ts_mono_ms=112, cmd=SVC_CMD_VIDEO_CTRL, arg1=SVC_VIDEO_STATUS)
+        self.assertEqual(decode_packet(v_st.to_bytes()), v_st)
+        l_req = ServiceReqPacket(seq=7, ts_mono_ms=113, cmd=SVC_CMD_ESP_LED, arg1=SVC_LED_GREEN, arg2=4, arg3=3)
+        self.assertEqual(decode_packet(l_req.to_bytes()), l_req)
+
+        with self.assertRaises(ProtocolError):
+            ServiceReqPacket(seq=8, ts_mono_ms=1, cmd=SVC_CMD_VIDEO_CTRL, arg1=99).validate()
+        with self.assertRaises(ProtocolError):
+            ServiceReqPacket(seq=9, ts_mono_ms=1, cmd=SVC_CMD_ESP_LED, arg1=SVC_LED_GREEN, arg2=SVC_LED_MAX_SEC + 1, arg3=2).validate()
+        with self.assertRaises(ProtocolError):
+            ServiceReqPacket(seq=10, ts_mono_ms=1, cmd=SVC_CMD_ESP_LED, arg1=SVC_LED_GREEN, arg2=2, arg3=SVC_LED_MAX_HZ + 1).validate()
 
 
 class InputTests(unittest.TestCase):
@@ -402,6 +459,64 @@ class DroneAgentTests(unittest.TestCase):
         self.assertEqual(dry_mav.overrides, [])
         self.assertEqual(dry_mav.heartbeats, 0)
 
+    def test_hot_reconnect_and_fc_disconnect_resilience(self) -> None:
+        mav = _FakeMav()
+        core = DroneAgentCore(mav, watchdog_s=0.6)
+        core.fc.last_hb_time = 10.0
+        core.fc.batt_mv = 23500
+        core._fc_was_alive = True
+
+        # Сессия 1 (seq 1..120).
+        for s in range(1, 121):
+            self.assertTrue(core.handle_control(ControlPacket(seq=s, ts_mono_ms=s, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0), now=10.0 + s * 0.01))
+
+        # Сессия 2 в DISARM сразу сбрасывается за 2 пакета.
+        self.assertFalse(core.handle_control(ControlPacket(seq=1, ts_mono_ms=1, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0), now=12.0))
+        self.assertTrue(core.handle_control(ControlPacket(seq=2, ts_mono_ms=2, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0, mode_id=MODE_ALT_HOLD), now=12.04))
+        self.assertEqual(core.ctrl_tracker.resets, 1)
+        self.assertEqual(mav.mode_cmds[-1], MODE_ALT_HOLD)
+
+        # В ARMED до срабатывания watchdog перехват малыми seq запрещён; после watchdog — разрешён.
+        core.fc.armed = True
+        self.assertFalse(core.handle_control(ControlPacket(seq=1, ts_mono_ms=1, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0), now=12.1))
+        self.assertFalse(core.handle_control(ControlPacket(seq=2, ts_mono_ms=2, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0), now=12.14))
+        core.tick(now=13.0)
+        self.assertTrue(core.watchdog_active)
+        self.assertFalse(core.handle_control(ControlPacket(seq=1, ts_mono_ms=1, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0), now=13.1))
+        self.assertTrue(core.handle_control(ControlPacket(seq=2, ts_mono_ms=2, roll=0.0, pitch=0.0, yaw=0.0, throttle=0.0), now=13.14))
+
+        # Обесточивание полётника по таймауту HEARTBEAT очищает устаревшие значения.
+        core.drain_mavlink(now=20.0)
+        self.assertFalse(core.fc.is_alive(20.0))
+        self.assertFalse(core.fc.armed)
+        self.assertEqual(core.fc.batt_mv, 0)
+
+        # Обрыв порта (OSError) не роняет агент и переподключается через MavlinkAutoConnector.
+        class _BrokenMav(_FakeMav):
+            def recv_match(self, blocking: bool = False) -> None:
+                del blocking
+                raise OSError("USB отсоединён")
+
+        broken_core = DroneAgentCore(_BrokenMav(), watchdog_s=0.6)
+        broken_core.drain_mavlink(now=1.0)
+        self.assertIsNone(broken_core.mav)
+        self.assertEqual(broken_core.mav_io_errors, 1)
+
+        attempts = {"n": 0}
+
+        def _fake_connect(_uri: str, _baud: int, _sysid: int) -> _FakeMav:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise OSError("Порт ещё не появился")
+            return _FakeMav()
+
+        conn = MavlinkAutoConnector("/dev/ttyACM0", retry_interval_s=2.0, connect_fn=_fake_connect)
+        self.assertFalse(conn.maybe_connect(broken_core, now=1.0))
+        self.assertIsNone(broken_core.mav)
+        self.assertFalse(conn.maybe_connect(broken_core, now=2.0))
+        self.assertTrue(conn.maybe_connect(broken_core, now=3.1))
+        self.assertIsNotNone(broken_core.mav)
+
 
 class WireGuardTemplateTests(unittest.TestCase):
     """Проверки валидации endpoint и рендера шаблонов WireGuard без реальных ключей."""
@@ -489,6 +604,251 @@ class ServiceProtocolAndBenchTests(unittest.TestCase):
         finally:
             session.close()
             agent_sock.close()
+
+    def test_video_tx_manager_and_esp_led_controller(self) -> None:
+        class _FakeProc:
+            def __init__(self, pid: int = 4321) -> None:
+                self.pid = pid
+                self.rc: int | None = None
+                self.terminated = False
+
+            def poll(self) -> int | None:
+                return self.rc
+
+            def terminate(self) -> None:
+                self.terminated = True
+                self.rc = 0
+
+            def wait(self, timeout: float | None = None) -> int:
+                del timeout
+                self.rc = 0
+                return 0
+
+        spawned: list[list[str]] = []
+
+        def _fake_popen(cmd: list[str], **_kw: object) -> _FakeProc:
+            spawned.append(cmd)
+            return _FakeProc(pid=4320 + len(spawned))
+
+        mgr = VideoTxManager(device="/dev/nonexistent_video_99", video_port=14610, popen_fn=_fake_popen)
+        st, data = mgr.handle_command("ppp", "10.77.0.3", test_pattern=False)
+        self.assertEqual(st, SVC_STATUS_ERR)  # Без камеры и без test_pattern — отказ.
+
+        st_ok, data_ok = mgr.handle_command("ppp", "10.77.0.3", test_pattern=True)
+        self.assertEqual(st_ok, SVC_STATUS_OK)
+        self.assertTrue(data_ok["running"])
+        self.assertEqual(data_ok["profile"], "ppp")
+        self.assertIn("--test-pattern", spawned[-1])
+
+        mgr.retarget_if_needed("10.77.0.9")
+        self.assertEqual(mgr.target_host, "10.77.0.9")
+        self.assertEqual(len(spawned), 2)
+
+        mgr.stop()
+        self.assertFalse(mgr.is_running())
+
+        # Проверка EspLedController: msg, test с причудой `OK (null)` и off.
+        sent_cmds: list[str] = []
+
+        def _fake_esp_ok(cmd: str) -> str:
+            sent_cmds.append(cmd)
+            return "OK (null)" if cmd == "test" else f"OK {cmd}"
+
+        led = EspLedController(send_udp_fn=_fake_esp_ok)
+        s_off, d_off = led.send_sync("off", 3, 2)
+        self.assertEqual(s_off, SVC_STATUS_OK)
+        self.assertEqual(d_off["mode"], "off")
+        s_g, _ = led.send_sync("green", 4, 3)
+        self.assertEqual(s_g, SVC_STATUS_OK)
+        self.assertEqual(sent_cmds[-1], "msg green 4 3")
+        s_t, _ = led.send_sync("test", 3, 2)
+        self.assertEqual(s_t, SVC_STATUS_OK)
+
+        led_err = EspLedController(send_udp_fn=lambda _c: (_ for _ in ()).throw(OSError("timeout")))
+        s_fail, _ = led_err.send_sync("red", 3, 2)
+        self.assertEqual(s_fail, SVC_STATUS_ERR)
+
+        # Проверка сквозного сброса seq в GroundSession при перезапуске телеметрии борта.
+        agent_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        agent_sock.bind(("127.0.0.1", 0))
+        port = agent_sock.getsockname()[1]
+        im = InputManager({"keyboard": KeyboardAdapter(load_default_profile("keyboard"))}, initial_source="keyboard")
+        session = GroundSession("127.0.0.1", port, 0, im, rate_hz=25.0)
+        try:
+            session.step()
+            _d, src = agent_sock.recvfrom(2048)
+            for s in (1, 2, 100):
+                t = TelemetryPacket(seq=s, echo_seq=1, echo_ts_ms=1, uptime_ms=10, batt_mv=22000, batt_ca=0,
+                                    roll_cd=0, pitch_cd=0, yaw_cd=0, alt_cm=0, mode_id=0, flags=TLM_FLAG_FC_OK,
+                                    opi_temp_c10=300, rx_age_ms=1, rx_loss_pct=0)
+                agent_sock.sendto(t.to_bytes(), src)
+            session._poll_rx()
+            self.assertEqual(session.metrics.last_tlm.seq, 100)
+            # Эмулируем перезапуск агента: снова пошли пакеты 1, 2.
+            for s in (1, 2):
+                t = TelemetryPacket(seq=s, echo_seq=1, echo_ts_ms=1, uptime_ms=10, batt_mv=24100, batt_ca=0,
+                                    roll_cd=0, pitch_cd=0, yaw_cd=0, alt_cm=0, mode_id=0, flags=TLM_FLAG_FC_OK,
+                                    opi_temp_c10=310, rx_age_ms=1, rx_loss_pct=0)
+                agent_sock.sendto(t.to_bytes(), src)
+            session._poll_rx()
+            self.assertEqual(session.metrics.last_tlm.seq, 2)
+            self.assertEqual(session.metrics.last_tlm.batt_mv, 24100)
+        finally:
+            session.close()
+            agent_sock.close()
+
+    def test_systemd_unit_generation_and_backup(self) -> None:
+        text = build_unit_text(project_dir=Path("/home/work/AI_Video_Map1"), service_user="orangepi")
+        self.assertIn("User=orangepi", text)
+        self.assertIn("SupplementaryGroups=dialout video", text)
+        self.assertIn("KillSignal=SIGINT", text)
+        self.assertIn("--fc /dev/ttyS4", text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unit_p = Path(tmp) / "aivm-drone-agent.service"
+            bak_p = Path(tmp) / "aivm-drone-agent.service.bak"
+            unit_p.write_text("OLD_UNIT", encoding="utf-8")
+            write_unit_file(unit_path=unit_p, project_dir=Path(tmp), backup_path=bak_p, service_user="orangepi")
+            self.assertEqual(bak_p.read_text(encoding="utf-8"), "OLD_UNIT")
+            self.assertEqual(bak_p.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(unit_p.stat().st_mode & 0o777, 0o644)
+            self.assertIn("ExecStart=", unit_p.read_text(encoding="utf-8"))
+
+    def test_live_agent_process_reconnect_and_video_led_services(self) -> None:
+        """Проверяет живой процесс drone_agent.py: старт без FC, перезапуск пульта, видео и ESP32."""
+        def _free_udp_port() -> int:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind(("127.0.0.1", 0))
+            p = int(s.getsockname()[1])
+            s.close()
+            return p
+
+        agent_port = _free_udp_port()
+        video_port = _free_udp_port()
+
+        # Локальный эмулятор UDP-приёмника ESP32.
+        esp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        esp_sock.bind(("127.0.0.1", 0))
+        esp_sock.settimeout(0.05)
+        esp_port = int(esp_sock.getsockname()[1])
+        esp_stop = threading.Event()
+        esp_seen: list[str] = []
+
+        def _esp_srv() -> None:
+            while not esp_stop.is_set():
+                try:
+                    data, addr = esp_sock.recvfrom(128)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                cmd = data.decode("ascii", errors="replace").strip()
+                esp_seen.append(cmd)
+                esp_sock.sendto(f"OK {cmd}".encode("ascii"), addr)
+
+        esp_thr = threading.Thread(target=_esp_srv, daemon=True)
+        esp_thr.start()
+
+        proc = subprocess.Popen(
+            [
+                sys.executable, "-B", str(ROOT / "remote" / "drone_agent.py"),
+                "--fc", "none",
+                "--listen-host", "127.0.0.1",
+                "--listen-port", str(agent_port),
+                "--video-port", str(video_port),
+                "--video-test-pattern",
+                "--esp-host", "127.0.0.1",
+                "--esp-port", str(esp_port),
+                "--tlm-hz", "20",
+            ],
+            cwd=str(ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        s1 = None
+        s2 = None
+        try:
+            # Сессия 1: получаем телеметрию без FC и проверяем ESP32.
+            im1 = InputManager({"keyboard": KeyboardAdapter(load_default_profile("keyboard"))}, initial_source="keyboard")
+            s1 = GroundSession("127.0.0.1", agent_port, 0, im1, rate_hz=25.0)
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                s1.step()
+                if s1.metrics.rx_tlm >= 2:
+                    break
+                time.sleep(0.04)
+            self.assertGreaterEqual(s1.metrics.rx_tlm, 2)
+            self.assertFalse(s1.metrics.last_tlm.flags & TLM_FLAG_FC_OK)
+
+            s1.send_esp_led("green", duration_s=3, freq_hz=2)
+            led_ok = False
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                s1.step()
+                for resp in s1.pop_service_responses():
+                    if resp.cmd == SVC_CMD_ESP_LED and resp.status == SVC_STATUS_OK:
+                        led_ok = True
+                if led_ok:
+                    break
+                time.sleep(0.04)
+            self.assertTrue(led_ok)
+            self.assertIn("msg green 3 2", esp_seen)
+            s1.close()
+            s1 = None
+
+            # Сессия 2: имитируем перезапуск пульта (новый порт, seq с 1) и запускаем/гасим видео.
+            im2 = InputManager({"keyboard": KeyboardAdapter(load_default_profile("keyboard"))}, initial_source="keyboard")
+            s2 = GroundSession("127.0.0.1", agent_port, 0, im2, rate_hz=25.0)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                s2.step()
+                if s2.metrics.rx_tlm >= 2:
+                    break
+                time.sleep(0.04)
+            self.assertGreaterEqual(s2.metrics.rx_tlm, 2, "После перезапуска пульта телеметрия должна вернуться")
+
+            s2.send_video_ctrl("ppp", test_pattern=True)
+            vid_started = False
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                s2.step()
+                for resp in s2.pop_service_responses():
+                    if resp.cmd == SVC_CMD_VIDEO_CTRL and resp.status == SVC_STATUS_OK and resp.data.get("running"):
+                        vid_started = True
+                if vid_started and (s2.metrics.last_tlm.flags & TLM_FLAG_VIDEO_OK):
+                    break
+                time.sleep(0.04)
+            self.assertTrue(vid_started)
+            self.assertTrue(bool(s2.metrics.last_tlm.flags & TLM_FLAG_VIDEO_OK))
+
+            s2.send_video_ctrl("off")
+            vid_stopped = False
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                s2.step()
+                for resp in s2.pop_service_responses():
+                    if resp.cmd == SVC_CMD_VIDEO_CTRL and resp.status == SVC_STATUS_OK and not resp.data.get("running"):
+                        vid_stopped = True
+                if vid_stopped and not (s2.metrics.last_tlm.flags & TLM_FLAG_VIDEO_OK):
+                    break
+                time.sleep(0.04)
+            self.assertTrue(vid_stopped)
+            self.assertFalse(bool(s2.metrics.last_tlm.flags & TLM_FLAG_VIDEO_OK))
+        finally:
+            if s1 is not None:
+                s1.close()
+            if s2 is not None:
+                s2.close()
+            esp_stop.set()
+            esp_sock.close()
+            esp_thr.join(timeout=1.0)
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
 
 
 if __name__ == "__main__":

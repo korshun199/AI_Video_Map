@@ -39,8 +39,15 @@ from remote.ground_inputs import (
 from remote.protocol import (
     MODE_NAMES,
     SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_ESP_LED,
     SVC_CMD_MOTOR_STOP,
     SVC_CMD_MOTOR_TEST,
+    SVC_CMD_VIDEO_CTRL,
+    SVC_LED_DEFAULT_HZ,
+    SVC_LED_DEFAULT_SEC,
+    SVC_LED_NAME_TO_CODE,
+    SVC_VIDEO_NAME_TO_CODE,
+    SVC_VIDEO_STATUS,
     TLM_FLAG_ARMED,
     TLM_FLAG_FC_OK,
     TLM_FLAG_VIDEO_OK,
@@ -151,10 +158,13 @@ class GroundSession:
                 continue
             now_ms = monotonic_ms()
             if isinstance(pkt, TelemetryPacket):
-                if self._tlm_tracker.update(pkt.seq):
+                accepted, tlm_reset = self._tlm_tracker.update_resync(pkt.seq, allow_restart=True)
+                if accepted:
                     self.metrics.rx_tlm += 1
                     self.metrics.last_tlm = pkt
                     self.metrics.last_tlm_time = time.monotonic()
+                    if tlm_reset:
+                        self.metrics.last_warning = "Переподключение: телеметрия борта синхронизирована."
                     if pkt.echo_ts_ms > 0:
                         rtt = (now_ms - pkt.echo_ts_ms) & 0xFFFFFFFF
                         if rtt < 10000:
@@ -236,6 +246,32 @@ class GroundSession:
     def send_motor_stop(self) -> int:
         """Отправляет команду остановки моторного теста."""
         return self.send_service_request(SVC_CMD_MOTOR_STOP)
+
+    def send_video_ctrl(self, profile: str = "ppp", test_pattern: bool = False) -> int:
+        """Запрашивает запуск, смену профиля, остановку или статус видеопотока на БК."""
+        key = str(profile).strip().lower()
+        if key == "status":
+            code = SVC_VIDEO_STATUS
+        elif key in SVC_VIDEO_NAME_TO_CODE:
+            code = SVC_VIDEO_NAME_TO_CODE[key]
+        else:
+            raise ValueError(f"Неизвестный видеопрофиль: {profile!r}")
+        return self.send_service_request(SVC_CMD_VIDEO_CTRL, arg1=code, arg2=1 if test_pattern else 0)
+
+    def send_esp_led(
+        self,
+        mode: str = "green",
+        duration_s: int = SVC_LED_DEFAULT_SEC,
+        freq_hz: int = SVC_LED_DEFAULT_HZ,
+    ) -> int:
+        """Отправляет команду управления светофором ESP32 через бортовой агент."""
+        key = str(mode).strip().lower()
+        if key not in SVC_LED_NAME_TO_CODE:
+            raise ValueError(f"Неизвестный режим светофора: {mode!r}")
+        code = SVC_LED_NAME_TO_CODE[key]
+        return self.send_service_request(
+            SVC_CMD_ESP_LED, arg1=code, arg2=int(duration_s), arg3=int(freq_hz)
+        )
 
     def pop_service_responses(self) -> list[ServiceRespPacket]:
         """Возвращает и очищает буфер полученных сервисных ответов."""

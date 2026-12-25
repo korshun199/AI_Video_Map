@@ -93,6 +93,7 @@ VALID_BUTTON_ACTIONS = (
     "toggle_hud",
     "toggle_record",
     "screenshot",
+    "video_ctrl",
     "esp_led",
     "reset_trim",
     "open_settings",
@@ -101,11 +102,17 @@ VALID_BUTTON_ACTIONS = (
     "command",
 )
 
+VALID_VIDEO_PARAMS = ("", "cycle", "off", "ppp", "lte", "hd", "status")
+VALID_ESP_LED_PARAMS = ("", "cycle", "off", "green", "yellow", "blue", "red", "test")
+
 # Допустимые фильтры уровня сообщений в терминале.
 VALID_LOG_FILTERS = ("ALL", "INFO", "OK", "WARN", "ERR")
 
 # Допустимые идентификаторы элементов нижней строки состояния.
 VALID_STATUS_ITEM_IDS = ("rtt", "loss", "fc", "battery", "opi_temp", "watchdog", "video", "input")
+
+# Допустимые профили автозапуска видео при подключении пульта.
+VALID_AUTO_VIDEO_PROFILES = ("off", "ppp", "lte", "hd")
 
 # Допустимые флаги элементов наложения HUD.
 VALID_HUD_ITEM_KEYS = (
@@ -261,6 +268,12 @@ def validate_ui_config(config: Any) -> dict[str, Any]:
     _require_bool(video.get("show_grid"), "video.show_grid")
     _require_bool(video.get("hud_enabled"), "video.hud_enabled")
     _require_float_range(video.get("hud_opacity"), 0.1, 1.0, "video.hud_opacity")
+    auto_prof = video.get("auto_start_profile", "off")
+    auto_prof_str = _require_str(auto_prof, "video.auto_start_profile")
+    if auto_prof_str not in VALID_AUTO_VIDEO_PROFILES:
+        raise UiConfigError(
+            f"video.auto_start_profile={auto_prof_str!r} не входит в {VALID_AUTO_VIDEO_PROFILES}"
+        )
     hud_items = _require_dict(video.get("hud_items"), "video.hud_items")
     for key in VALID_HUD_ITEM_KEYS:
         if key not in hud_items:
@@ -315,6 +328,14 @@ def validate_ui_config(config: Any) -> dict[str, Any]:
         if action == "set_mode" and param not in valid_mode_names:
             raise UiConfigError(
                 f"{path}.param={param!r}: неизвестный режим полёта (ожидается {sorted(valid_mode_names)})"
+            )
+        if action == "video_ctrl" and param not in VALID_VIDEO_PARAMS:
+            raise UiConfigError(
+                f"{path}.param={param!r}: неверный параметр video_ctrl (ожидается {VALID_VIDEO_PARAMS})"
+            )
+        if action == "esp_led" and param not in VALID_ESP_LED_PARAMS:
+            raise UiConfigError(
+                f"{path}.param={param!r}: неверный параметр esp_led (ожидается {VALID_ESP_LED_PARAMS})"
             )
         _require_int_range(btn_obj.get("span"), 1, columns, f"{path}.span")
         color_role = _require_str(btn_obj.get("color_role"), f"{path}.color_role")

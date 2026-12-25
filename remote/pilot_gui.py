@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import datetime
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -69,8 +71,12 @@ from remote.protocol import (
     MODE_NAMES,
     MODE_STABILIZE,
     SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_ESP_LED,
     SVC_CMD_MOTOR_STOP,
     SVC_CMD_MOTOR_TEST,
+    SVC_CMD_VIDEO_CTRL,
+    SVC_LED_DEFAULT_HZ,
+    SVC_LED_DEFAULT_SEC,
     SVC_STATUS_ERR,
     SVC_STATUS_OK,
     TLM_FLAG_ARMED,
@@ -549,12 +555,26 @@ class TerminalWidget(QFrame):
 
     LEVEL_RANK = {"INFO": 0, "OK": 1, "WARN": 2, "ERR": 3}
 
-    def __init__(self, config: dict[str, Any], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        parent: QWidget | None = None,
+        echo_stdout: bool | None = None,
+        mirror_log_path: Path | None = None,
+    ) -> None:
         """Создаёт панель лога согласно секции `terminal` из `config`."""
         super().__init__(parent)
         self.setObjectName("TerminalFrame")
         self._config = config
         self._entries: list[tuple[str, str, str]] = []
+        is_offscreen = os.environ.get("QT_QPA_PLATFORM", "") == "offscreen"
+        self._echo_stdout = (not is_offscreen) if echo_stdout is None else bool(echo_stdout)
+        if mirror_log_path is not None:
+            self._mirror_log_path: Path | None = mirror_log_path
+        elif self._echo_stdout and os.environ.get("AIVM_PILOT_TEE") != "1":
+            self._mirror_log_path = Path(__file__).resolve().parent.parent / "logs" / "pilot_gui.log"
+        else:
+            self._mirror_log_path = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -607,8 +627,18 @@ class TerminalWidget(QFrame):
         max_lines = int(tcfg.get("max_lines", 400))
         if len(self._entries) > max_lines:
             self._entries = self._entries[-max_lines:]
+        line = self._format_line(ts, lvl, str(message))
+        if self._echo_stdout:
+            print(line, flush=True)
+        if self._mirror_log_path is not None:
+            try:
+                self._mirror_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._mirror_log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except OSError:
+                pass
         if self._matches_filter(lvl):
-            self._view.appendPlainText(self._format_line(ts, lvl, str(message)))
+            self._view.appendPlainText(line)
             if tcfg.get("auto_scroll", True):
                 sb = self._view.verticalScrollBar()
                 sb.setValue(sb.maximum())
@@ -708,6 +738,16 @@ class SettingsDialog(QDialog):
         # Вкладка «Видео / Терминал»
         tab_vt = QWidget()
         fv = QFormLayout(tab_vt)
+        self._auto_vid_combo = QComboBox()
+        for code, title in (
+            ("ppp", "PPP (320×240 · 5 fps · 32 кбит/с)"),
+            ("lte", "LTE (320×240 · 15 fps · 240 кбит/с)"),
+            ("hd", "HD (640×480 · 15 fps · 600 кбит/с)"),
+            ("off", "Выключено (запуск вручную)"),
+        ):
+            self._auto_vid_combo.addItem(title, code)
+        cur_auto = str(self._cfg["video"].get("auto_start_profile", "off"))
+        self._auto_vid_combo.setCurrentIndex(max(0, self._auto_vid_combo.findData(cur_auto)))
         self._hud_chk = QCheckBox("Показывать HUD поверх видео")
         self._hud_chk.setChecked(bool(self._cfg["video"]["hud_enabled"]))
         self._grid_chk = QCheckBox("Показывать сетку прицела")
@@ -716,6 +756,7 @@ class SettingsDialog(QDialog):
         self._term_chk.setChecked(bool(self._cfg["terminal"]["visible"]))
         self._save_disk_chk = QCheckBox("Сохранить изменения в ui_config.json")
         self._save_disk_chk.setChecked(self._config_path is not None)
+        fv.addRow("Видео при подключении:", self._auto_vid_combo)
         fv.addRow(self._hud_chk)
         fv.addRow(self._grid_chk)
         fv.addRow(self._term_chk)
@@ -742,6 +783,7 @@ class SettingsDialog(QDialog):
         net["local_port"] = int(self._local_port_spin.value())
         net["rate_hz"] = float(self._rate_spin.value())
         net["stale_ms"] = int(self._stale_spin.value())
+        self._cfg["video"]["auto_start_profile"] = str(self._auto_vid_combo.currentData())
         self._cfg["video"]["hud_enabled"] = self._hud_chk.isChecked()
         self._cfg["video"]["show_grid"] = self._grid_chk.isChecked()
         self._cfg["terminal"]["visible"] = self._term_chk.isChecked()
@@ -789,6 +831,11 @@ class PilotMainWindow(QMainWindow):
         self._kb_adapter: KeyboardAdapter | None = None
         self._recording = False
         self._esp_led_state = "off"
+        self._video_profile = "off"
+        self._video_running = False
+        self._video_status_queried = False
+        self._video_auto_start_pending = False
+        self._rx_log_queue: deque[tuple[str, str]] = deque(maxlen=64)
         self._arm_confirm_until = 0.0
         self._active_mode_id = MODE_STABILIZE
         self._button_widgets: dict[str, QPushButton] = {}
@@ -1057,8 +1104,14 @@ class PilotMainWindow(QMainWindow):
             self._session.close()
             self._session = None
             self._arm_confirm_until = 0.0
+            self._video_profile = "off"
+            self._video_running = False
+            self._video_status_queried = False
+            self._video_auto_start_pending = False
+            self._esp_led_state = "off"
             self._terminal.log("INFO", "Канал отключён оператором.")
             self._update_connection_ui()
+            self._update_status_bar()
             self._sync_test_bench_state()
             self._refresh_button_states()
             return
@@ -1080,6 +1133,8 @@ class PilotMainWindow(QMainWindow):
             return
 
         self._start_video_rx()
+        self._video_status_queried = False
+        self._video_auto_start_pending = False
         interval_ms = max(10, int(round(1000.0 / max(1.0, rate_hz))))
         self._timer.start(interval_ms)
         vport = int(self._config["network"].get("video_port", 14610))
@@ -1091,12 +1146,16 @@ class PilotMainWindow(QMainWindow):
         self._sync_test_bench_state()
         self._refresh_button_states()
 
+    def _enqueue_video_log(self, level: str, text: str) -> None:
+        """Потокобезопасно пересылает сообщения фонового приёмника видео в журнал GUI."""
+        self._rx_log_queue.append((level, text))
+
     def _start_video_rx(self) -> None:
         """Запускает фоновый приёмник видеопотока на порту `network.video_port`."""
         self._stop_video_rx()
         vport = int(self._config["network"].get("video_port", 14610))
         self._last_frame_seq = 0
-        self._video_rx = UdpVideoReceiver(port=vport, bind_host="0.0.0.0")
+        self._video_rx = UdpVideoReceiver(port=vport, bind_host="0.0.0.0", on_log=self._enqueue_video_log)
         self._video_rx.start()
 
     def _stop_video_rx(self) -> None:
@@ -1155,6 +1214,24 @@ class PilotMainWindow(QMainWindow):
                     btn.setProperty("role", str(bdef.get("color_role", "warn")))
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
+            elif action == "video_ctrl" and str(bdef.get("param", "")) in ("", "cycle"):
+                if self._video_running and self._video_profile != "off":
+                    btn.setText(f"Видео: {self._video_profile.upper()} (ВКЛ)")
+                    btn.setProperty("active", "true")
+                else:
+                    btn.setText("Видео: ВЫКЛ")
+                    btn.setProperty("active", "false")
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+            elif action == "esp_led" and str(bdef.get("param", "")) in ("", "cycle"):
+                if self._esp_led_state != "off":
+                    btn.setText(f"Светофор: {self._esp_led_state.upper()}")
+                    btn.setProperty("active", "true")
+                else:
+                    btn.setText(str(bdef["label"]))
+                    btn.setProperty("active", "false")
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
 
     def _dispatch_button(self, bid: str) -> None:
         """Выполняет действие кнопки правой панели по её описанию из `ui_config.json`."""
@@ -1177,10 +1254,10 @@ class PilotMainWindow(QMainWindow):
             self._terminal.log("INFO", f"Запись видео (заготовка): {'СТАРТ' if self._recording else 'СТОП'}.")
         elif action == "screenshot":
             self._save_screenshot()
+        elif action == "video_ctrl":
+            self._on_video_ctrl(param)
         elif action == "esp_led":
-            order = ["off", "green", "yellow"]
-            self._esp_led_state = order[(order.index(self._esp_led_state) + 1) % len(order)]
-            self._terminal.log("INFO", f"Светофор ESP32 (заготовка): {self._esp_led_state}.")
+            self._on_esp_led(param)
         elif action == "reset_trim":
             if self._kb_adapter is not None:
                 self._kb_adapter.reset()
@@ -1250,6 +1327,46 @@ class PilotMainWindow(QMainWindow):
         self._arm_confirm_until = 0.0
         self._terminal.log("ERR", "АВАРИЙНЫЙ СТОП (E-STOP) активирован оператором!")
 
+    def _on_video_ctrl(self, param: str) -> None:
+        """Запускает, переключает профиль или останавливает передатчик видео на OPi5."""
+        if self._session is None:
+            self._terminal.log("WARN", "Видео OPi5: сначала подключитесь к борту.")
+            return
+        order = ["off", "ppp", "lte", "hd"]
+        if param in ("", "cycle"):
+            cur = self._video_profile if self._video_running and self._video_profile in order else "off"
+            target = order[(order.index(cur) + 1) % len(order)]
+        else:
+            target = param
+        try:
+            self._session.send_video_ctrl(target)
+        except Exception as exc:
+            self._terminal.log("ERR", f"Видео OPi5: ошибка отправки команды ({exc}).")
+            return
+        if target != "status":
+            self._video_profile = target
+            self._video_auto_start_pending = False
+        self._terminal.log("INFO", f"Видео БК: отправлен запрос «{target}»...")
+
+    def _on_esp_led(self, param: str) -> None:
+        """Отправляет реальную команду управления светофором ESP32 через OPi5."""
+        if self._session is None:
+            self._terminal.log("WARN", "Светофор ESP32: сначала подключитесь к борту.")
+            return
+        order = ["green", "yellow", "blue", "red", "test", "off"]
+        if param in ("", "cycle"):
+            cur = self._esp_led_state if self._esp_led_state in order else "off"
+            target = order[(order.index(cur) + 1) % len(order)]
+        else:
+            target = param
+        try:
+            self._session.send_esp_led(target, duration_s=SVC_LED_DEFAULT_SEC, freq_hz=SVC_LED_DEFAULT_HZ)
+        except Exception as exc:
+            self._terminal.log("ERR", f"Светофор ESP32: ошибка отправки команды ({exc}).")
+            return
+        self._esp_led_state = target
+        self._terminal.log("INFO", f"Светофор ESP32: отправлена команда «{target}»...")
+
     def _open_settings(self) -> None:
         """Открывает диалог настроек и применяет изменения без перезапуска."""
         dlg = SettingsDialog(self._config, self._config_path, self)
@@ -1316,7 +1433,7 @@ class PilotMainWindow(QMainWindow):
         return True
 
     def _handle_service_response(self, resp: ServiceRespPacket) -> None:
-        """Маршрутизирует ответ борта в окно ТЕСТ и главный терминал."""
+        """Маршрутизирует ответ борта в окно ТЕСТ, кнопки и главный терминал."""
         if self._test_dialog is not None:
             self._test_dialog.apply_service_response(resp)
         lvl = "OK" if resp.status == SVC_STATUS_OK else ("ERR" if resp.status == SVC_STATUS_ERR else "WARN")
@@ -1325,6 +1442,26 @@ class PilotMainWindow(QMainWindow):
             self._terminal.log(lvl, f"ТЕСТ датчики: gyro={sens.get('gyro')} acc={sens.get('acc')} baro={sens.get('baro')} prearm={sens.get('prearm')}")
         elif resp.cmd in (SVC_CMD_MOTOR_TEST, SVC_CMD_MOTOR_STOP):
             self._terminal.log(lvl, f"ТЕСТ моторы: {resp.data.get('msg', resp.data)}")
+        elif resp.cmd == SVC_CMD_VIDEO_CTRL:
+            self._video_profile = str(resp.data.get("profile", self._video_profile))
+            self._video_running = bool(resp.data.get("running", False))
+            self._terminal.log(lvl, f"Видео БК: {resp.data.get('msg', resp.data)}")
+            if self._video_auto_start_pending:
+                self._video_auto_start_pending = False
+                auto_prof = str(self._config["video"].get("auto_start_profile", "off"))
+                if (not self._video_running) and auto_prof in ("ppp", "lte", "hd") and self._session is not None:
+                    try:
+                        self._session.send_video_ctrl(auto_prof)
+                        self._video_profile = auto_prof
+                        self._terminal.log("INFO", f"Видео БК: автозапуск «{auto_prof}» при подключении...")
+                    except Exception as exc:
+                        self._terminal.log("ERR", f"Видео БК: ошибка автозапуска ({exc}).")
+            self._refresh_button_states()
+        elif resp.cmd == SVC_CMD_ESP_LED:
+            if "mode" in resp.data:
+                self._esp_led_state = str(resp.data["mode"])
+            self._terminal.log(lvl, f"Светофор ESP32: {resp.data.get('msg', resp.data)}")
+            self._refresh_button_states()
 
     def _save_screenshot(self) -> None:
         """Сохраняет текущий видеокадр (или область видео) в PNG внутри `logs/screenshots/`."""
@@ -1344,6 +1481,9 @@ class PilotMainWindow(QMainWindow):
 
     def _on_tick(self) -> None:
         """Периодический шаг UDP-сессии и обновление видео/HUD/статус-бара."""
+        while self._rx_log_queue:
+            lvl, msg = self._rx_log_queue.popleft()
+            self._terminal.log(lvl, msg)
         if self._video_rx is not None:
             latest = self._video_rx.latest_frame()
             if latest is not None and latest[0] != self._last_frame_seq:
@@ -1359,6 +1499,13 @@ class PilotMainWindow(QMainWindow):
         tlm = self._session.metrics.last_tlm
         if tlm is not None and tlm.mode_id in MODE_NAMES:
             self._active_mode_id = tlm.mode_id
+        if self._is_online() and not self._video_status_queried:
+            self._video_status_queried = True
+            self._video_auto_start_pending = True
+            try:
+                self._session.send_video_ctrl("status")
+            except Exception:
+                self._video_auto_start_pending = False
         self._video_widget.update_state(
             telemetry=tlm,
             mode_label=MODE_NAMES.get(self._active_mode_id, str(self._active_mode_id)),
@@ -1399,8 +1546,16 @@ class PilotMainWindow(QMainWindow):
             "video": video_status,
             "input": self._inputs.active_source if self._inputs else "--",
         }
+        c = get_active_colors(self._config)
         for iid, lbl in self._status_labels.items():
             lbl.setText(f"{items.get(iid, iid)}: {values.get(iid, '--')}")
+            if iid == "fc":
+                if tlm is None:
+                    lbl.setStyleSheet("")
+                elif tlm.flags & TLM_FLAG_FC_OK:
+                    lbl.setStyleSheet(f"color: {c['status_online']}; font-weight: 700;")
+                else:
+                    lbl.setStyleSheet(f"color: {c['status_offline']}; font-weight: 700;")
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """Передаёт нажатия клавиш управления клавиатурному адаптеру."""

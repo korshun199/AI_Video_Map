@@ -105,6 +105,8 @@ show_help() {
     echo "  ./run opi-wifi-dns-rollback — Убрать настройку DNS проекта"
     echo "  ./run opi-fix-time  — Починить часы OPi5 без RTC (chrony по IP) и перезапустить WireGuard"
     echo "  ./run opi-fix-time-rollback — Убрать настройку синхронизации времени OPi5"
+    echo "  ./run opi-remote-deploy — Обновить файлы remote/ на OPi5 и проверить --selftest"
+    echo "  ./run opi-agent-service [install|status|rollback] — Автозапуск drone_agent на OPi5"
     echo "  ./run opi-wifi-fix-rollback — Вернуть PPP-файл до исправления"
     echo "  ./run opi-wifi-diag — Read-only диагностика PPP и UART на Orange Pi"
     echo "  ./run opi-uart-check — Проверка стартового UART ESP32 с восстановлением PPP"
@@ -607,6 +609,63 @@ action_opi_fix_time() {
         "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"fix_opi_time.py\", \"exec\"))' '$mode' '$utc_now'"
 }
 
+# Копирует обновлённые модули remote/ на Orange Pi 5 и проверяет локальные selftest-ы без sudo.
+action_opi_remote_deploy() {
+    local target model remote_dir
+    local -a ssh_opts=(-o ConnectTimeout=10 -o StrictHostKeyChecking=yes)
+    target="$(orange_ssh_target)" || return 1
+    if [[ "$target" == *@192.168.20.109 ]]; then
+        ssh_opts+=(-o HostKeyAlias=192.168.20.124)
+    fi
+    model="$(ssh -o BatchMode=yes "${ssh_opts[@]}" "$target" "tr -d '\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}$RESET" >&2
+        return 1
+    fi
+    remote_dir="/home/work/AI_Video_Map1"
+    echo -e "${CYAN}[OPi5] Копирую remote/ (протокол, агент, видео, wg-скрипты) на ${target}:${remote_dir}...${RESET}"
+    tar -C "$PROJECT_DIR" -czf - \
+        remote/__init__.py \
+        remote/protocol.py \
+        remote/drone_agent.py \
+        remote/video_tx.py \
+        remote/wg/fix_opi_time.py \
+        remote/wg/install_drone_agent_service.py | \
+        ssh "${ssh_opts[@]}" "$target" "mkdir -p '${remote_dir}/remote/wg' && tar -C '${remote_dir}' -xzf -" || return 1
+    echo -e "${CYAN}[OPi5] Проверяю --selftest на борту...${RESET}"
+    ssh "${ssh_opts[@]}" "$target" \
+        "cd '${remote_dir}' && tmp/venv/bin/python3 -B remote/drone_agent.py --selftest && /usr/bin/python3 -B remote/video_tx.py --selftest"
+}
+
+# Устанавливает, проверяет или удаляет systemd-службу aivm-drone-agent.service на Orange Pi 5.
+action_opi_agent_service() {
+    local target model payload mode
+    local -a ssh_opts=(-o ConnectTimeout=10 -o StrictHostKeyChecking=yes)
+    target="$(orange_ssh_target)" || return 1
+    if [[ "$target" == *@192.168.20.109 ]]; then
+        ssh_opts+=(-o HostKeyAlias=192.168.20.124)
+    fi
+    model="$(ssh -o BatchMode=yes "${ssh_opts[@]}" "$target" "tr -d '\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}$RESET" >&2
+        return 1
+    fi
+    mode="${1:-status}"
+    if [[ "$mode" != install && "$mode" != status && "$mode" != rollback ]]; then
+        echo -e "$RED[ОШИБКА] Использование: ./run opi-agent-service [install|status|rollback]$RESET" >&2
+        return 2
+    fi
+    payload="$(base64 -w0 "$PROJECT_DIR/remote/wg/install_drone_agent_service.py")" || return 1
+    if [[ "$mode" == status ]]; then
+        ssh "${ssh_opts[@]}" "$target" \
+            "python3 -B -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"install_drone_agent_service.py\", \"exec\"))' status"
+    else
+        echo -e "${CYAN}[OPi5] Управление службой aivm-drone-agent.service ($mode) через sudo на ${target}...${RESET}"
+        ssh -tt "${ssh_opts[@]}" "$target" \
+            "sudo python3 -B -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"install_drone_agent_service.py\", \"exec\"))' '$mode'"
+    fi
+}
+
 # Проверяет команды газа и рыскания в локальном программном полётнике.
 action_sitl_python() {
     local script="$1" candidate python_bin=""
@@ -753,6 +812,26 @@ action_rooms() {
     "${PYTHON_BIN}" -B -u "${PROJECT_DIR}/rooms.py" "$@"
 }
 
+# Добавляет маршрут до VPS в обход VPN/прокси (игнорируя default-маршруты без шлюза via).
+action_wg_route_vps() {
+    local wg_conf vps_ip gw iface
+    wg_conf="${PROJECT_DIR}/tmp/wg_secrets/pc_wg0.conf"
+    vps_ip="${1:-$(awk -F'[= :]+' '/^Endpoint/{print $2; exit}' "$wg_conf" 2>/dev/null || true)}"
+    if [[ -z "${vps_ip}" ]]; then
+        echo -e "${RED}[ОШИБКА] Укажи VPS_IP первым аргументом или проверь ${wg_conf}${RESET}" >&2
+        return 1
+    fi
+    gw="${2:-$(ip -4 route show default | awk '{g=""; d=""; for(i=1;i<=NF;i++){if($i=="via")g=$(i+1); if($i=="dev")d=$(i+1)} if(g!="" && d!="" && d!="happ-xray" && d!="pc_wg0"){print g; exit}}')}"
+    iface="${3:-$(ip -4 route show default | awk '{g=""; d=""; for(i=1;i<=NF;i++){if($i=="via")g=$(i+1); if($i=="dev")d=$(i+1)} if(g!="" && d!="" && d!="happ-xray" && d!="pc_wg0"){print d; exit}}')}"
+    if [[ -z "${gw}" || -z "${iface}" ]]; then
+        echo -e "${RED}[ОШИБКА] Не удалось определить физический шлюз/интерфейс по умолчанию${RESET}" >&2
+        return 1
+    fi
+    echo -e "${CYAN}[WG] Маршрут ${vps_ip}/32 мимо happ-xray через ${gw} (${iface})...${RESET}"
+    sudo ip route replace "${vps_ip}/32" via "${gw}" dev "${iface}" || return 1
+    ip route get "${vps_ip}"
+}
+
 ACTION="${1:-help}"
 shift || true
 
@@ -855,6 +934,12 @@ case "${ACTION}" in
         ;;
     opi-fix-time-rollback)
         run_logged action_opi_fix_time rollback
+        ;;
+    opi-remote-deploy)
+        run_logged action_opi_remote_deploy "$@"
+        ;;
+    opi-agent-service)
+        run_logged action_opi_agent_service "$@"
         ;;
     opi-wifi-fix-rollback)
         run_logged action_opi_wifi fix-rollback
@@ -1004,7 +1089,7 @@ case "${ACTION}" in
         run_logged sudo /usr/bin/wg show
         ;;
     wg-route-vps)
-        run_logged bash -c 'set -euo pipefail; WG_CONF="'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf"; VPS_IP="${1:-$(awk -F"[= :]+" "/^Endpoint/{print \$2; exit}" "$WG_CONF" 2>/dev/null || true)}"; test -n "${VPS_IP}" || { echo "[ОШИБКА] Укажи VPS_IP первым аргументом или проверь $WG_CONF"; exit 1; }; GW="${2:-$(ip -4 route show default | awk "/default/{print \$3; exit}")}"; IFACE="${3:-$(ip -4 route show default | awk "/default/{print \$5; exit}")}"; test -n "${GW}" && test -n "${IFACE}" || { echo "[ОШИБКА] Не удалось определить шлюз/интерфейс по умолчанию"; exit 1; }; echo "[WG] Маршрут ${VPS_IP}/32 мимо happ-xray через ${GW} (${IFACE})..."; sudo ip route replace "${VPS_IP}/32" via "${GW}" dev "${IFACE}"; ip route get "${VPS_IP}"' -- "$@"
+        run_logged action_wg_route_vps "$@"
         ;;
     wg-unroute-vps)
         run_logged bash -c 'set -euo pipefail; WG_CONF="'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf"; VPS_IP="${1:-$(awk -F"[= :]+" "/^Endpoint/{print \$2; exit}" "$WG_CONF" 2>/dev/null || true)}"; test -n "${VPS_IP}" || { echo "[ОШИБКА] Укажи VPS_IP первым аргументом или проверь $WG_CONF"; exit 1; }; echo "[WG] Удаление временного маршрута ${VPS_IP}/32..."; sudo ip route del "${VPS_IP}/32" || true; ip route get "${VPS_IP}"' -- "$@"

@@ -129,7 +129,8 @@
   "video": {
     "placeholder_title": "Ожидание видеопотока Brio 90",
     "placeholder_subtitle": "Отдельный UDP-канал · падение видео не рвёт управление",
-    "default_stream_label": "H.264 320×240 · 12 fps",
+    "default_stream_label": "H.264 320×240 · UDP",
+    "auto_start_profile": "ppp",
     "show_grid": true,
     "hud_enabled": true,
     "hud_opacity": 0.9,
@@ -250,6 +251,21 @@
         "tooltip": "Переключение источника: клавиатура / геймпад HID / USB-пульт RC."
       },
       {
+        "id": "video_ctrl",
+        "label": "Видео: ВЫКЛ",
+        "group": "video",
+        "action": "video_ctrl",
+        "param": "cycle",
+        "span": 2,
+        "color_role": "accent",
+        "enabled": true,
+        "visible": true,
+        "confirm_steps": 1,
+        "lock_when_armed": false,
+        "shortcut": "V",
+        "tooltip": "Управление видеопотоком Brio 90 на OPi5 (Выкл → PPP → LTE → HD)."
+      },
+      {
         "id": "toggle_hud",
         "label": "HUD вкл/выкл",
         "group": "video",
@@ -292,7 +308,7 @@
         "confirm_steps": 1,
         "lock_when_armed": false,
         "shortcut": "",
-        "tooltip": "Заготовка для сохранения снимка текущего кадра."
+        "tooltip": "Сохранить снимок текущего кадра в logs/screenshots/."
       },
       {
         "id": "esp_led",
@@ -307,7 +323,7 @@
         "confirm_steps": 1,
         "lock_when_armed": false,
         "shortcut": "",
-        "tooltip": "Заготовка управления светофором ESP32 (green / yellow / off)."
+        "tooltip": "Отправить команду светофору ESP32 на борту (green / yellow / blue / red / test / off)."
       },
       {
         "id": "reset_trim",

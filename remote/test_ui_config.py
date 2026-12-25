@@ -42,12 +42,58 @@ class TestUiConfig(unittest.TestCase):
         with self.assertRaises(UiConfigError):
             validate_ui_config(cfg)
 
+    def test_rejects_bad_video_ctrl_or_esp_led_param(self) -> None:
+        """Неизвестные параметры кнопок video_ctrl и esp_led отклоняются."""
+        cfg = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg["controls"]["buttons"]:
+            if btn["id"] == "video_ctrl":
+                btn["param"] = "4k_ultra"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg)
+
+        cfg2 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg2["controls"]["buttons"]:
+            if btn["id"] == "esp_led":
+                btn["param"] = "purple"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg2)
+
+        cfg3 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        cfg3["video"]["auto_start_profile"] = "8k"
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg3)
+
     def test_rejects_missing_active_theme(self) -> None:
         """Ссылка на несуществующую активную тему отклоняется."""
         cfg = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
         cfg["active_theme"] = "ghost_theme"
         with self.assertRaises(UiConfigError):
             validate_ui_config(cfg)
+
+    def test_rejects_bad_video_ctrl_or_esp_led_param(self) -> None:
+        """Неизвестные параметры кнопок video_ctrl и esp_led отклоняются."""
+        cfg = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg["controls"]["buttons"]:
+            if btn["id"] == "video_ctrl":
+                btn["param"] = "4k_ultra"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg)
+
+        cfg2 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg2["controls"]["buttons"]:
+            if btn["id"] == "esp_led":
+                btn["param"] = "purple"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg2)
+
+        cfg3 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        cfg3["video"]["auto_start_profile"] = "8k"
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg3)
 
     def test_rejects_duplicate_button_id_and_bad_span(self) -> None:
         """Дубликаты id кнопок и span больше числа колонок отклоняются."""
@@ -56,10 +102,38 @@ class TestUiConfig(unittest.TestCase):
         with self.assertRaises(UiConfigError):
             validate_ui_config(cfg)
 
+    def test_rejects_bad_video_ctrl_or_esp_led_param(self) -> None:
+        """Неизвестные параметры кнопок video_ctrl и esp_led отклоняются."""
+        cfg = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg["controls"]["buttons"]:
+            if btn["id"] == "video_ctrl":
+                btn["param"] = "4k_ultra"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg)
+
+        cfg2 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg2["controls"]["buttons"]:
+            if btn["id"] == "esp_led":
+                btn["param"] = "purple"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg2)
+
+        cfg3 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        cfg3["video"]["auto_start_profile"] = "8k"
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg3)
+
         cfg2 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
         cfg2["controls"]["buttons"][0]["span"] = 3
         with self.assertRaises(UiConfigError):
             validate_ui_config(cfg2)
+
+        cfg3 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        cfg3["video"]["auto_start_profile"] = "8k"
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg3)
 
     def test_rejects_unknown_flight_mode_button(self) -> None:
         """Кнопка set_mode с неизвестным режимом полёта отклоняется."""
@@ -83,6 +157,29 @@ class TestUiConfig(unittest.TestCase):
         )
         with self.assertRaises(UiConfigError):
             validate_ui_config(cfg)
+
+    def test_rejects_bad_video_ctrl_or_esp_led_param(self) -> None:
+        """Неизвестные параметры кнопок video_ctrl и esp_led отклоняются."""
+        cfg = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg["controls"]["buttons"]:
+            if btn["id"] == "video_ctrl":
+                btn["param"] = "4k_ultra"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg)
+
+        cfg2 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        for btn in cfg2["controls"]["buttons"]:
+            if btn["id"] == "esp_led":
+                btn["param"] = "purple"
+                break
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg2)
+
+        cfg3 = deepcopy(load_ui_config(DEFAULT_CONFIG_PATH, merge_defaults=False))
+        cfg3["video"]["auto_start_profile"] = "8k"
+        with self.assertRaises(UiConfigError):
+            validate_ui_config(cfg3)
 
     def test_merge_override_and_atomic_save(self) -> None:
         """Частичный пользовательский файл подмешивается поверх шаблона и сохраняется."""

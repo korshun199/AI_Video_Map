@@ -224,6 +224,124 @@ class TestPilotGuiSmoke(unittest.TestCase):
         finally:
             win.close()
 
+    def test_video_ctrl_esp_led_and_fc_offline_status(self) -> None:
+        """Проверяет кнопки видео, автозапуск видео при подключении, светофор ESP32 и статус FC=НЕТ."""
+        import socket
+        import tempfile
+        from pathlib import Path
+        from remote.pilot_gui import TerminalWidget
+        from remote.protocol import (
+            SVC_CMD_ESP_LED,
+            SVC_CMD_VIDEO_CTRL,
+            SVC_LED_GREEN,
+            SVC_STATUS_OK,
+            SVC_VIDEO_PPP,
+            ServiceReqPacket,
+            ServiceRespPacket,
+            TelemetryPacket,
+            decode_packet,
+        )
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.settimeout(0.2)
+        srv_port = srv.getsockname()[1]
+
+        cfg = copy.deepcopy(load_ui_config())
+        cfg["video"]["auto_start_profile"] = "ppp"
+        win = PilotMainWindow(
+            config=cfg,
+            config_path=None,
+            source="keyboard",
+            target_host="127.0.0.1",
+            target_port=srv_port,
+            local_port=0,
+            auto_connect=False,
+        )
+        try:
+            # Проверка записи TerminalWidget в файл лога.
+            with tempfile.TemporaryDirectory() as tmpdir:
+                log_p = Path(tmpdir) / "pilot_gui.log"
+                tw = TerminalWidget(cfg, echo_stdout=False, mirror_log_path=log_p)
+                tw.log("OK", "Тестовая запись для файла")
+                self.assertIn("Тестовая запись для файла", log_p.read_text(encoding="utf-8"))
+
+            # До подключения кнопки видео/светофора не падают и предупреждают в журнал.
+            win._dispatch_button("video_ctrl")
+            win._dispatch_button("esp_led")
+            self.assertIn("video_ctrl", win._button_widgets)
+            self.assertEqual(win._button_widgets["video_ctrl"].text(), "Видео: ВЫКЛ")
+
+            win.toggle_connection()
+            win._on_tick()
+            # Принимаем ControlPacket и отправляем телеметрию: БК в сети, но FC=НЕТ.
+            client_addr = None
+            for _ in range(3):
+                try:
+                    _d, addr = srv.recvfrom(2048)
+                    client_addr = addr
+                except socket.timeout:
+                    break
+            self.assertIsNotNone(client_addr)
+            tlm = TelemetryPacket(
+                seq=1, echo_seq=1, echo_ts_ms=1, uptime_ms=100,
+                batt_mv=0, batt_ca=0, roll_cd=0, pitch_cd=0, yaw_cd=0, alt_cm=0,
+                mode_id=0, flags=0, opi_temp_c10=330, rx_age_ms=5, rx_loss_pct=0,
+            )
+            srv.sendto(tlm.to_bytes(), client_addr)
+            win._on_tick()
+            self.assertTrue(win._is_online())
+            self.assertIn("НЕТ", win._status_labels["fc"].text())
+            self.assertTrue(win._video_auto_start_pending)
+
+            # Ответ БК «off» на автоопрос статуса запускает автозапрос PPP.
+            win._handle_service_response(
+                ServiceRespPacket(
+                    seq=1, req_seq=1, cmd=SVC_CMD_VIDEO_CTRL, status=SVC_STATUS_OK,
+                    data={"profile": "off", "running": False, "msg": "Видео: off (остановлено)"},
+                )
+            )
+            self.assertFalse(win._video_auto_start_pending)
+
+            # Нажимаем Светофор (off -> green).
+            win._dispatch_button("esp_led")
+
+            seen_cmds: list[tuple[int, int]] = []
+            for _ in range(10):
+                try:
+                    raw, _ = srv.recvfrom(2048)
+                except socket.timeout:
+                    break
+                pkt = decode_packet(raw)
+                if isinstance(pkt, ServiceReqPacket):
+                    seen_cmds.append((pkt.cmd, pkt.arg1))
+            self.assertIn((SVC_CMD_VIDEO_CTRL, SVC_VIDEO_PPP), seen_cmds)
+            self.assertIn((SVC_CMD_ESP_LED, SVC_LED_GREEN), seen_cmds)
+
+            # Применяем ответы от борта и проверяем обновление подписей.
+            win._handle_service_response(
+                ServiceRespPacket(
+                    seq=2, req_seq=2, cmd=SVC_CMD_VIDEO_CTRL, status=SVC_STATUS_OK,
+                    data={"profile": "ppp", "running": True, "msg": "Запущено видео ppp"},
+                )
+            )
+            win._handle_service_response(
+                ServiceRespPacket(
+                    seq=3, req_seq=3, cmd=SVC_CMD_ESP_LED, status=SVC_STATUS_OK,
+                    data={"mode": "green", "msg": "ESP32 подтвердила: msg green 3 2"},
+                )
+            )
+            self.assertEqual(win._button_widgets["video_ctrl"].text(), "Видео: PPP (ВКЛ)")
+            self.assertEqual(win._button_widgets["esp_led"].text(), "Светофор: GREEN")
+
+            # При отключении подписи сбрасываются.
+            win.toggle_connection()
+            self.assertEqual(win._button_widgets["video_ctrl"].text(), "Видео: ВЫКЛ")
+            self.assertEqual(win._button_widgets["esp_led"].text(), "Светофор ESP")
+        finally:
+            win.close()
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

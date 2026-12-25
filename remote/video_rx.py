@@ -144,6 +144,11 @@ class UdpVideoReceiver:
             self._thread.join(timeout=1.5)
             self._thread = None
         if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
             for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
                     try:

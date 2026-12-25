@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import json
 import math
 import struct
+import time
 from typing import Any
 import zlib
 
@@ -28,11 +29,54 @@ MSG_PONG = 4
 MSG_SERVICE_REQ = 5
 MSG_SERVICE_RESP = 6
 
-# Коды сервисных команд (окно ТЕСТ / стендовая диагностика).
+# Коды сервисных команд (окно ТЕСТ / стендовая диагностика / бортовые службы).
 SVC_CMD_DIAG_SENSORS = 1    # Запрос диагностики датчиков полётника и БК.
 SVC_CMD_MOTOR_TEST = 2      # Ограниченный тест одного мотора (arg1=1..4, arg2=газ%, arg3=0.1*сек).
 SVC_CMD_MOTOR_STOP = 3      # Экстренная остановка моторного теста.
-VALID_SVC_CMDS = (SVC_CMD_DIAG_SENSORS, SVC_CMD_MOTOR_TEST, SVC_CMD_MOTOR_STOP)
+SVC_CMD_VIDEO_CTRL = 4      # Управление видеопотоком на БК (arg1=профиль, arg2=test_pattern).
+SVC_CMD_ESP_LED = 5         # Управление светофором ESP32 (arg1=цвет/режим, arg2=сек, arg3=Гц).
+VALID_SVC_CMDS = (
+    SVC_CMD_DIAG_SENSORS,
+    SVC_CMD_MOTOR_TEST,
+    SVC_CMD_MOTOR_STOP,
+    SVC_CMD_VIDEO_CTRL,
+    SVC_CMD_ESP_LED,
+)
+
+# Коды профилей видеопотока для SVC_CMD_VIDEO_CTRL.
+SVC_VIDEO_OFF = 0
+SVC_VIDEO_PPP = 1
+SVC_VIDEO_LTE = 2
+SVC_VIDEO_HD = 3
+SVC_VIDEO_STATUS = 255
+SVC_VIDEO_CODE_TO_NAME = {
+    SVC_VIDEO_OFF: "off",
+    SVC_VIDEO_PPP: "ppp",
+    SVC_VIDEO_LTE: "lte",
+    SVC_VIDEO_HD: "hd",
+}
+SVC_VIDEO_NAME_TO_CODE = {name: code for code, name in SVC_VIDEO_CODE_TO_NAME.items()}
+
+# Коды цветов и режимов светофора ESP32 для SVC_CMD_ESP_LED.
+SVC_LED_OFF = 0
+SVC_LED_GREEN = 1
+SVC_LED_YELLOW = 2
+SVC_LED_BLUE = 3
+SVC_LED_RED = 4
+SVC_LED_TEST = 5
+SVC_LED_CODE_TO_NAME = {
+    SVC_LED_OFF: "off",
+    SVC_LED_GREEN: "green",
+    SVC_LED_YELLOW: "yellow",
+    SVC_LED_BLUE: "blue",
+    SVC_LED_RED: "red",
+    SVC_LED_TEST: "test",
+}
+SVC_LED_NAME_TO_CODE = {name: code for code, name in SVC_LED_CODE_TO_NAME.items()}
+SVC_LED_DEFAULT_SEC = 3
+SVC_LED_MAX_SEC = 30
+SVC_LED_DEFAULT_HZ = 2
+SVC_LED_MAX_HZ = 10
 
 # Коды статуса сервисного ответа.
 SVC_STATUS_OK = 0
@@ -406,6 +450,18 @@ class ServiceReqPacket:
                 raise ProtocolError(
                     f"Время теста arg3={self.arg3} дс вне [{SVC_MOTOR_MIN_DSEC}..{SVC_MOTOR_MAX_DSEC}]"
                 )
+        elif self.cmd == SVC_CMD_VIDEO_CTRL:
+            if self.arg1 not in SVC_VIDEO_CODE_TO_NAME and self.arg1 != SVC_VIDEO_STATUS:
+                raise ProtocolError(f"Неизвестный код видеопрофиля arg1={self.arg1}")
+            if self.arg2 not in (0, 1):
+                raise ProtocolError(f"Неверный флаг test_pattern arg2={self.arg2}")
+        elif self.cmd == SVC_CMD_ESP_LED:
+            if self.arg1 not in SVC_LED_CODE_TO_NAME:
+                raise ProtocolError(f"Неизвестный код светофора arg1={self.arg1}")
+            if self.arg2 > SVC_LED_MAX_SEC:
+                raise ProtocolError(f"Длительность светофора arg2={self.arg2} > {SVC_LED_MAX_SEC}")
+            if self.arg3 > SVC_LED_MAX_HZ:
+                raise ProtocolError(f"Частота светофора arg3={self.arg3} > {SVC_LED_MAX_HZ}")
 
     def to_bytes(self) -> bytes:
         """Сериализует сервисный запрос в байты с CRC32."""
@@ -501,17 +557,35 @@ def decode_packet(
 
 
 class SequenceTracker:
-    """Отслеживает принятые, потерянные и устаревшие пакеты по seq."""
+    """Отслеживает принятые, потерянные и устаревшие пакеты по seq с безопасным рестартом."""
 
     def __init__(self) -> None:
         # Последний принятый свежий номер пакета.
         self.last_seq: int | None = None
-        # Число принятых свежих пакетов.
+        # Число принятых свежих пакетов в текущей сессии.
         self.received: int = 0
-        # Оценка числа потерянных пакетов.
+        # Оценка числа потерянных пакетов в текущей сессии.
         self.lost: int = 0
         # Число дубликатов или опоздавших (out-of-order) пакетов.
         self.dropped_old: int = 0
+        # Число переподключений (автосбросов при перезапуске удалённого процесса).
+        self.resets: int = 0
+        # Время последнего принятого свежего пакета (monotonic).
+        self.last_accept_time: float | None = None
+        # Счётчик подтверждений новой сессии с малым seq.
+        self._restart_streak: int = 0
+        self._restart_last_seq: int | None = None
+
+    def reset_session(self, seq: int, now: float | None = None) -> None:
+        """Сбрасывает счётчики при подтверждённом перезапуске удалённой стороны."""
+        _check_uint(seq, MAX_UINT32, "seq")
+        self.last_seq = seq
+        self.received = 1
+        self.lost = 0
+        self.resets += 1
+        self.last_accept_time = time.monotonic() if now is None else now
+        self._restart_streak = 0
+        self._restart_last_seq = None
 
     def update(self, seq: int) -> bool:
         """Регистрирует seq. Возвращает True, если пакет свежий и принят."""
@@ -519,6 +593,9 @@ class SequenceTracker:
         if self.last_seq is None:
             self.last_seq = seq
             self.received = 1
+            self.last_accept_time = time.monotonic()
+            self._restart_streak = 0
+            self._restart_last_seq = None
             return True
         if seq_is_newer(seq, self.last_seq):
             gap = ((seq - self.last_seq) & MAX_UINT32) - 1
@@ -526,9 +603,55 @@ class SequenceTracker:
                 self.lost += gap
             self.last_seq = seq
             self.received += 1
+            self.last_accept_time = time.monotonic()
+            self._restart_streak = 0
+            self._restart_last_seq = None
             return True
         self.dropped_old += 1
         return False
+
+    def update_resync(
+        self,
+        seq: int,
+        *,
+        now: float | None = None,
+        allow_restart: bool = True,
+        max_restart_seq: int = 50,
+        min_streak: int = 2,
+    ) -> tuple[bool, bool]:
+        """Принимает свежий пакет или переподключает новую сессию по серии малых seq.
+
+        Возвращает `(accepted, reset_happened)`: при серии минимум из `min_streak`
+        возрастающих пакетов с `1 <= seq <= max_restart_seq` (и разрешении `allow_restart`)
+        трекер безопасно сбрасывается и принимает новую сессию без потери защиты от
+        одиночных запоздавших UDP-пакетов.
+        """
+        _check_uint(seq, MAX_UINT32, "seq")
+        cur = time.monotonic() if now is None else now
+        if self.last_seq is None or seq_is_newer(seq, self.last_seq):
+            accepted = self.update(seq)
+            self.last_accept_time = cur
+            return accepted, False
+
+        if not allow_restart or seq == 0 or seq > max_restart_seq:
+            self._restart_streak = 0
+            self._restart_last_seq = None
+            self.dropped_old += 1
+            return False, False
+
+        if self._restart_last_seq is None or seq < self._restart_last_seq:
+            self._restart_streak = 1
+            self._restart_last_seq = seq
+        elif seq > self._restart_last_seq:
+            self._restart_streak += 1
+            self._restart_last_seq = seq
+
+        if self._restart_streak >= max(1, min_streak):
+            self.reset_session(seq, now=cur)
+            return True, True
+
+        self.dropped_old += 1
+        return False, False
 
     def loss_percent(self) -> int:
         """Возвращает оценку потерь в целых процентах [0..100]."""

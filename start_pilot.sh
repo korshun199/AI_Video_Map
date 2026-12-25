@@ -156,6 +156,7 @@ echo -e "${YELLOW}[Подсказка]${RESET} Пульт стартует БЕ�
 echo -e "${CYAN}--------------------------------------------------------${RESET}"
 
 # Запускаем графический пульт с записью вывода в logs/pilot_gui.log.
+export AIVM_PILOT_TEE=1
 printf '\n=== Запуск %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "${LOG_FILE}"
 exec > >(tee -a "${LOG_FILE}") 2>&1
 exec "${GUI_PY}" -m remote.pilot_gui "$@"
