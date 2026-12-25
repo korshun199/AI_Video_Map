@@ -55,19 +55,6 @@
     }
   }
 
-  // Заполняет форму настроек текущими значениями из app.settings.
-  function fillSettingsForm(app) {
-    const s = app.settings || {};
-    app.$("set-host").value = s.target_host || "10.77.0.2";
-    app.$("set-port").value = s.target_port || 14600;
-    app.$("set-vport").value = s.video_port || 14610;
-    app.$("set-rate").value = s.rate_hz || 25;
-    app.$("set-theme").value = s.active_theme || "dark_aviation";
-    app.$("set-vprof").value = s.auto_start_profile || "ppp";
-    app.$("set-hud").checked = s.hud_enabled !== false;
-    app.$("set-grid").checked = !!s.show_grid;
-  }
-
   // Один раз навешивает все обработчики интерфейса пульта.
   let initialized = false;
   function initVdDialogs(app) {
@@ -261,50 +248,10 @@
       }
     });
 
-    // Окно Настройки и смена пароля.
-    $("btn-open-settings").addEventListener("click", function () {
-      fillSettingsForm(app);
-      $("settings-msg").textContent = "";
-      $("pwd-msg").textContent = "";
-      $("dlg-settings").showModal();
-    });
-    $("settings-form").addEventListener("submit", async function (ev) {
-      ev.preventDefault();
-      try {
-        const res = await app.apiFetch("api/settings", {
-          method: "POST",
-          body: {
-            target_host: $("set-host").value.trim(),
-            target_port: Number($("set-port").value),
-            video_port: Number($("set-vport").value),
-            rate_hz: Number($("set-rate").value),
-            active_theme: $("set-theme").value,
-            auto_start_profile: $("set-vprof").value,
-            hud_enabled: $("set-hud").checked,
-            show_grid: $("set-grid").checked,
-          },
-        });
-        app.applyUiSettings(res.settings);
-        $("settings-msg").textContent = "Сохранено!";
-        app.logLocal("OK", "Настройки сохранены");
-      } catch (err) {
-        $("settings-msg").textContent = "Ошибка: " + err.message;
-      }
-    });
-    $("btn-change-pwd").addEventListener("click", async function () {
-      try {
-        await app.apiFetch("api/password", {
-          method: "POST",
-          body: { old_password: $("pwd-old").value, new_password: $("pwd-new").value },
-        });
-        $("pwd-old").value = "";
-        $("pwd-new").value = "";
-        $("pwd-msg").textContent = "Пароль обновлён!";
-        app.logLocal("OK", "Пароль изменён");
-      } catch (err) {
-        $("pwd-msg").textContent = "Ошибка: " + err.message;
-      }
-    });
+    // Окно Настройки и смена пароля (динамический движок settings_ui.js).
+    if (global.SettingsUI) {
+      global.SettingsUI.bindSettingsActions(app);
+    }
 
     // Журнал событий.
     $("btn-refresh-events").addEventListener("click", function () { loadEvents(app); });

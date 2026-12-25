@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <title>Маша Т16 v.1.0 — Веб-пульт</title>
-  <link rel="stylesheet" href="static/style.css?v=4">
+  <link rel="stylesheet" href="static/style.css?v=5">
 </head>
 <body>
   <!-- Экран входа по паролю (cookie-сессия) -->
@@ -16,8 +16,8 @@
       <div class="brand">
         <span class="logo-dot" aria-hidden="true">✦</span>
         <div>
-          <h1>Маша Т16 <small>v.1.0</small></h1>
-          <p class="muted">Веб-пульт управления БПЛА</p>
+          <h1><span id="brand-login-title">Маша Т16</span> <small id="brand-login-ver">v.1.0</small></h1>
+          <p id="brand-login-sub" class="muted">Веб-пульт управления БПЛА</p>
         </div>
       </div>
       <label class="field">
@@ -35,7 +35,8 @@
     <header class="topbar">
       <div class="topbar-left">
         <span class="logo-dot" aria-hidden="true">✦</span>
-        <strong class="title">Маша Т16 <small>v.1.0</small></strong>
+        <strong class="title"><span id="brand-top-title">Маша Т16</span> <small id="brand-top-ver">v.1.0</small></strong>
+        <span id="brand-channel" class="muted small"></span>
         <span id="badge-link" class="badge badge-off">НЕТ СВЯЗИ</span>
         <span id="badge-fc" class="badge badge-off">FC: —</span>
         <span id="badge-arm" class="badge badge-safe">DISARM</span>
@@ -147,11 +148,11 @@
           <div class="rc-item"><span>CH3 T</span><div class="rc-track"><div id="rc-bar-3" class="rc-fill"></div></div><b id="rc-val-3">1000</b></div>
           <div class="rc-item"><span>CH4 Y</span><div class="rc-track"><div id="rc-bar-4" class="rc-fill"></div></div><b id="rc-val-4">1500</b></div>
         </div>
-        <div id="rc-link-meta" class="muted small mono">Пакеты: tx=0 · rx=0 · age=— · loss=—</div>
+        <div id="rc-link-meta" class="pkt-line muted small mono">Пакеты: tx=0 · rx=0 · age=— · loss=—</div>
 
         <div class="toolbar slim">
           <button id="btn-reset-axes" class="btn btn-sm">Сброс стиков</button>
-          <span class="muted small">W/S газ · A/D курс · ↑↓←→ крен/тангаж · G = ARM/DISARM · Пробел = E-STOP</span>
+          <span class="kbd-hint muted small">W/S газ · A/D курс · ↑↓←→ крен/тангаж · G = ARM/DISARM · Пробел = E-STOP</span>
         </div>
       </section>
     </main>
@@ -208,41 +209,28 @@
     </div>
   </dialog>
 
-  <!-- Модальное окно Настройки -->
-  <dialog id="dlg-settings" class="modal">
+  <!-- Модальное окно Настройки (строится динамически из /api/settings/schema) -->
+  <dialog id="dlg-settings" class="modal modal-wide">
     <div class="modal-head">
       <strong>Настройки пульта</strong>
       <button class="btn btn-sm btn-ghost" data-close="dlg-settings">✕</button>
     </div>
     <form id="settings-form" class="modal-body">
-      <div class="grid-2">
-        <label class="field"><span>Адрес борта (target_host)</span><input id="set-host" type="text" required></label>
-        <label class="field"><span>UDP порт (target_port)</span><input id="set-port" type="number" required></label>
-        <label class="field"><span>Порт видео (video_port)</span><input id="set-vport" type="number" required></label>
-        <label class="field"><span>Частота, Гц (rate_hz)</span><input id="set-rate" type="number" step="1" required></label>
-        <label class="field"><span>Тема</span>
-          <select id="set-theme"><option value="dark_aviation">Тёмная (авиационная)</option><option value="light">Светлая</option></select>
-        </label>
-        <label class="field"><span>Стартовый профиль видео</span>
-          <select id="set-vprof"><option value="ppp">ppp (320×240, 32k)</option><option value="lte">lte (320×240, 240k)</option><option value="hd">hd (640×480, 600k)</option><option value="off">off (выключено)</option></select>
-        </label>
+      <div id="settings-tabs" class="settings-tabs"></div>
+      <div id="settings-panes"></div>
+      <div class="settings-footer">
+        <button type="submit" class="btn btn-accent">Сохранить</button>
+        <button id="btn-settings-reset" type="button" class="btn">Сбросить всё</button>
+        <button id="btn-settings-export" type="button" class="btn">Экспорт JSON</button>
+        <button id="btn-settings-import" type="button" class="btn">Импорт JSON</button>
+        <span id="settings-msg" class="muted small"></span>
       </div>
-      <div class="row">
-        <label class="check-row"><input id="set-hud" type="checkbox"> Показывать HUD</label>
-        <label class="check-row"><input id="set-grid" type="checkbox"> Сетка на видео</label>
-      </div>
-      <div class="row"><button type="submit" class="btn btn-accent">Сохранить настройки</button><span id="settings-msg" class="muted small"></span></div>
-      <hr>
-      <div class="grid-2">
-        <label class="field"><span>Старый пароль</span><input id="pwd-old" type="password"></label>
-        <label class="field"><span>Новый пароль</span><input id="pwd-new" type="password"></label>
-      </div>
-      <div class="row"><button id="btn-change-pwd" type="button" class="btn">Сменить пароль</button><span id="pwd-msg" class="muted small"></span></div>
     </form>
   </dialog>
 
-  <script src="static/controls.js?v=4"></script>
-  <script src="static/dialogs.js?v=4"></script>
-  <script src="static/app.js?v=4"></script>
+  <script src="static/controls.js?v=5"></script>
+  <script src="static/settings_ui.js?v=5"></script>
+  <script src="static/dialogs.js?v=5"></script>
+  <script src="static/app.js?v=5"></script>
 </body>
 </html>

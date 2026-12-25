@@ -65,8 +65,91 @@ def hash_session_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+SETTINGS_SCHEMA_PATH = PROJECT_ROOT / "remote" / "settings_schema.json"
+_HEX_COLOR_KEYS = {
+    "color_bg", "color_panel", "color_panel_alt", "color_border",
+    "color_text", "color_muted", "color_accent", "color_accent_text",
+    "color_ok", "color_warn", "color_danger", "color_hud_sky", "color_hud_ground",
+}
+
+
+def load_settings_schema() -> dict[str, Any]:
+    """Читает единую схему параметров пульта из `remote/settings_schema.json`."""
+    if SETTINGS_SCHEMA_PATH.is_file():
+        try:
+            raw = json.loads(SETTINGS_SCHEMA_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("fields"), list):
+                return raw
+        except (OSError, ValueError, TypeError):
+            pass
+    return {"schema_version": 1, "groups": [], "theme_presets": {}, "fields": []}
+
+
+def _is_hex_color(value: str) -> bool:
+    """Проверяет формат цвета `#RGB`, `#RRGGBB` или `#RRGGBBAA`."""
+    if not value.startswith("#"):
+        return False
+    hex_part = value[1:]
+    if len(hex_part) not in (3, 6, 8):
+        return False
+    return all(ch in "0123456789abcdefABCDEF" for ch in hex_part)
+
+
+def _validate_field_value(field: dict[str, Any], raw_val: Any) -> Any:
+    """Валидирует одно значение настройки строго по описанию из `settings_schema.json`."""
+    key = str(field["key"])
+    ftype = str(field.get("type", "text"))
+
+    if ftype == "bool":
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, (int, float)) and raw_val in (0, 1):
+            return bool(raw_val)
+        raise ValueError(f"Для {key} ожидается булево значение")
+
+    if ftype == "select":
+        val = str(raw_val).strip()
+        # Совместимость со старым именем светлой темы `light` -> `light_field`.
+        if key == "active_theme" and val == "light":
+            val = "light_field"
+        allowed = [str(opt[0]) for opt in field.get("options", [])]
+        if allowed and val not in allowed:
+            raise ValueError(f"Недопустимое значение {key}: {val!r}")
+        return val
+
+    if ftype == "color":
+        val = str(raw_val).strip()
+        if not _is_hex_color(val):
+            raise ValueError(f"Некорректный цвет {key}: {val!r}")
+        return val
+
+    if ftype in ("number", "range"):
+        step = field.get("step", 1)
+        is_int = isinstance(step, int) and isinstance(field.get("default"), int)
+        num = int(raw_val) if is_int and not isinstance(raw_val, float) else float(raw_val)
+        if is_int and isinstance(raw_val, float) and raw_val.is_integer():
+            num = int(raw_val)
+        lo = field.get("min")
+        hi = field.get("max")
+        if lo is not None and num < lo:
+            raise ValueError(f"Значение {key}={num} меньше минимума {lo}")
+        if hi is not None and num > hi:
+            raise ValueError(f"Значение {key}={num} больше максимума {hi}")
+        if isinstance(num, float):
+            return round(num, 4)
+        return num
+
+    # Текстовые параметры: запрещаем переносы строк и слишком длинные значения.
+    val = str(raw_val).strip()
+    if len(val) > 128 or "\n" in val or "\r" in val:
+        raise ValueError(f"Некорректная строка для {key}")
+    if key == "target_host" and (not val or any(ch.isspace() for ch in val)):
+        raise ValueError("Некорректный адрес борта target_host")
+    return val
+
+
 def load_default_vd_settings() -> dict[str, Any]:
-    """Собирает стартовые настройки из `remote/ui_config.json` (если найден) и безопасных дефолтов."""
+    """Собирает стартовые настройки из схемы, `remote/ui_config.json` и безопасных дефолтов."""
     defaults: dict[str, Any] = {
         "active_theme": "dark_aviation",
         "target_host": "10.77.0.2",
@@ -76,23 +159,38 @@ def load_default_vd_settings() -> dict[str, Any]:
         "stale_ms": 1000,
         "video_port": 14610,
         "auto_start_profile": "ppp",
+        "video_quality": 3,
+        "video_fifo_size": "262144",
+        "video_probesize": "131072",
         "hud_enabled": True,
         "hud_opacity": 0.9,
         "show_grid": True,
         "input_source": "keyboard",
+        "batt_warn_v": 22.2,
+        "batt_danger_v": 21.0,
         "channel_label": "VPS WireGuard · UDP 25 Гц",
         "security_mode": "test_password_l1",
         "security_level": 1,
     }
+    schema = load_settings_schema()
+    for field in schema.get("fields", []):
+        key = field.get("key")
+        if key and "default" in field:
+            defaults[str(key)] = field["default"]
+
     ui_cfg_path = PROJECT_ROOT / "remote" / "ui_config.json"
     if ui_cfg_path.is_file():
         try:
             raw = json.loads(ui_cfg_path.read_text(encoding="utf-8"))
+            app_cfg = raw.get("app", {})
             net = raw.get("network", {})
             vid = raw.get("video", {})
             sb = raw.get("status_bar", {})
             defaults.update(
                 {
+                    "app_title": str(app_cfg.get("title", defaults.get("app_title", "Маша Т16"))),
+                    "app_version": str(app_cfg.get("version", defaults.get("app_version", "v.1.0"))),
+                    "app_subtitle": str(app_cfg.get("subtitle", defaults.get("app_subtitle", "Пульт управления БПЛА"))),
                     "active_theme": str(raw.get("active_theme", defaults["active_theme"])),
                     "target_host": str(net.get("target_host", defaults["target_host"])),
                     "target_port": int(net.get("target_port", defaults["target_port"])),
@@ -347,6 +445,10 @@ class VdDatabase:
             self._conn.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_session_token(str(token)),))
             self._conn.commit()
 
+    def get_settings_schema(self) -> dict[str, Any]:
+        """Возвращает единую схему параметров пульта."""
+        return load_settings_schema()
+
     def get_settings(self) -> dict[str, Any]:
         """Возвращает словарь актуальных настроек из SQLite."""
         result = load_default_vd_settings()
@@ -357,62 +459,28 @@ class VdDatabase:
                     result[str(row["key"])] = json.loads(str(row["value_json"]))
                 except ValueError:
                     continue
+        if result.get("active_theme") == "light":
+            result["active_theme"] = "light_field"
         return result
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        """Валидирует и сохраняет обновление настроек пульта в SQLite."""
+        """Валидирует по `settings_schema.json` и сохраняет обновление настроек в SQLite."""
         current = self.get_settings()
+        schema = load_settings_schema()
+        field_map = {str(f["key"]): f for f in schema.get("fields", []) if "key" in f}
         validated: dict[str, Any] = {}
 
-        if "active_theme" in patch:
-            theme = str(patch["active_theme"]).strip()
-            if theme not in ("dark_aviation", "light_field"):
-                raise ValueError(f"Неизвестная тема: {theme!r}")
-            validated["active_theme"] = theme
-        if "target_host" in patch:
-            host = str(patch["target_host"]).strip()
-            if not host or len(host) > 128 or any(ch.isspace() for ch in host):
-                raise ValueError("Некорректный адрес борта target_host")
-            validated["target_host"] = host
-        if "target_port" in patch:
-            port = int(patch["target_port"])
-            if not (1 <= port <= 65535):
-                raise ValueError(f"Некорректный UDP-порт борта: {port}")
-            validated["target_port"] = port
-        if "video_port" in patch:
-            vport = int(patch["video_port"])
-            if not (1 <= vport <= 65535):
-                raise ValueError(f"Некорректный UDP-порт видео: {vport}")
-            validated["video_port"] = vport
-        if "rate_hz" in patch:
-            hz = float(patch["rate_hz"])
-            if not (5.0 <= hz <= 50.0):
-                raise ValueError(f"Частота отправки {hz} Гц вне [5..50]")
-            validated["rate_hz"] = hz
-        if "stale_ms" in patch:
-            stale = int(patch["stale_ms"])
-            if not (200 <= stale <= 5000):
-                raise ValueError(f"Таймаут телеметрии stale_ms={stale} вне [200..5000]")
-            validated["stale_ms"] = stale
-        if "auto_start_profile" in patch:
-            prof = str(patch["auto_start_profile"]).strip().lower()
-            if prof not in ("off", "ppp", "lte", "hd"):
-                raise ValueError(f"Некорректный профиль автозапуска видео: {prof!r}")
-            validated["auto_start_profile"] = prof
-        if "hud_enabled" in patch:
-            validated["hud_enabled"] = bool(patch["hud_enabled"])
-        if "show_grid" in patch:
-            validated["show_grid"] = bool(patch["show_grid"])
-        if "hud_opacity" in patch:
-            op = float(patch["hud_opacity"])
-            if not (0.2 <= op <= 1.0):
-                raise ValueError(f"Прозрачность HUD={op} вне [0.2..1.0]")
-            validated["hud_opacity"] = round(op, 2)
-        if "input_source" in patch:
-            src = str(patch["input_source"]).strip()
-            if src not in ("keyboard", "touch", "gamepad"):
-                raise ValueError(f"Неизвестный источник ввода: {src!r}")
-            validated["input_source"] = src
+        for key, raw_val in patch.items():
+            if key not in field_map:
+                # Игнорируем незнакомые служебные ключи (кроме явной проверки старой темы).
+                continue
+            validated[key] = _validate_field_value(field_map[key], raw_val)
+
+        # Согласованность порогов напряжения батареи.
+        next_warn = float(validated.get("batt_warn_v", current.get("batt_warn_v", 22.2)))
+        next_danger = float(validated.get("batt_danger_v", current.get("batt_danger_v", 21.0)))
+        if next_danger >= next_warn:
+            raise ValueError("Красный порог батареи должен быть строго ниже жёлтого")
 
         now_iso = _utc_iso()
         with self._lock:
@@ -428,6 +496,19 @@ class VdDatabase:
             self._conn.commit()
         current.update(validated)
         return current
+
+    def reset_settings(self, keys: list[str] | None = None) -> dict[str, Any]:
+        """Сбрасывает выбранные или все настройки SQLite к значениям по умолчанию."""
+        with self._lock:
+            if keys:
+                clean_keys = [str(k) for k in keys if str(k)]
+                placeholders = ",".join("?" for _ in clean_keys)
+                if placeholders:
+                    self._conn.execute(f"DELETE FROM settings WHERE key IN ({placeholders})", clean_keys)
+            else:
+                self._conn.execute("DELETE FROM settings")
+            self._conn.commit()
+        return self.get_settings()
 
     def add_event(self, level: str, source: str, message: str) -> dict[str, Any]:
         """Добавляет запись в журнал событий SQLite и возвращает её словарь."""

@@ -498,6 +498,10 @@ class VdServer:
             await self._send_json(writer, 200, {"ok": True, "state": self.bridge.get_snapshot()})
             return
 
+        if method == "GET" and path == "/api/settings/schema":
+            await self._send_json(writer, 200, {"ok": True, "schema": self.db.get_settings_schema()})
+            return
+
         if method == "GET" and path == "/api/settings":
             await self._send_json(writer, 200, {"ok": True, "settings": self.db.get_settings()})
             return
@@ -507,11 +511,24 @@ class VdServer:
             if data is None:
                 await self._send_json(writer, 400, {"ok": False, "error": "Ожидается JSON"})
                 return
+            before = self.db.get_settings()
             try:
                 updated = self.db.update_settings(data)
             except (ValueError, TypeError) as exc:
                 await self._send_json(writer, 400, {"ok": False, "error": str(exc)})
                 return
+            video_keys = ("video_quality", "video_fifo_size", "video_probesize")
+            if any(before.get(k) != updated.get(k) for k in video_keys):
+                if self.video.restart_if_running():
+                    self.db.add_event("INFO", "video", "Декодер перезапущен с новыми параметрами качества")
+            await self._send_json(writer, 200, {"ok": True, "settings": updated})
+            return
+
+        if method == "POST" and path == "/api/settings/reset":
+            data = self._parse_json(body) if body else {}
+            keys = data.get("keys") if isinstance(data, dict) and isinstance(data.get("keys"), list) else None
+            updated = self.db.reset_settings(keys=keys)
+            self.video.restart_if_running()
             await self._send_json(writer, 200, {"ok": True, "settings": updated})
             return
 

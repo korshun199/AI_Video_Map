@@ -29,6 +29,36 @@
     const onSend = options.onSend || function () {};
     const onEstop = options.onEstop || function () {};
     const onArmKey = options.onArmKey || function () {};
+    // Настраиваемые параметры кривой, чувствительности и возврата стиков.
+    const tuning = {
+      deadzone: 0.04,
+      expo: 0.0,
+      rateScale: 1.0,
+      throttleStep: 0.02,
+      springReturn: true,
+    };
+
+    // Применяет мёртвую зону, экспоненту и масштаб к центрированной оси [-1..1].
+    function shapeAxis(raw) {
+      const dz = clamp(Number(tuning.deadzone) || 0, 0, 0.25);
+      const abs = Math.abs(raw);
+      if (abs <= dz) return 0;
+      const norm = (abs - dz) / Math.max(0.01, 1 - dz);
+      const expo = clamp(Number(tuning.expo) || 0, 0, 0.8);
+      const curved = norm * (1 - expo) + norm * norm * norm * expo;
+      const scale = clamp(Number(tuning.rateScale) || 1, 0.3, 1.0);
+      return Math.sign(raw) * clamp(curved * scale, 0, 1);
+    }
+
+    // Обновляет настройки стиков на лету из окна «Настройки».
+    function configure(cfg) {
+      if (!cfg) return;
+      if (cfg.stick_deadzone !== undefined) tuning.deadzone = clamp(Number(cfg.stick_deadzone) || 0, 0, 0.25);
+      if (cfg.stick_expo !== undefined) tuning.expo = clamp(Number(cfg.stick_expo) || 0, 0, 0.8);
+      if (cfg.stick_rate_scale !== undefined) tuning.rateScale = clamp(Number(cfg.stick_rate_scale) || 1, 0.3, 1.0);
+      if (cfg.throttle_step !== undefined) tuning.throttleStep = clamp(Number(cfg.throttle_step) || 0.02, 0.005, 0.08);
+      if (cfg.stick_spring_return !== undefined) tuning.springReturn = cfg.stick_spring_return !== false;
+    }
 
     // Обновляет положение ручек стиков и текстовые подписи осей.
     function render() {
@@ -71,11 +101,11 @@
       const nx = clamp((clientX - (rect.left + rect.width / 2)) / radius, -1, 1);
       const ny = clamp((clientY - (rect.top + rect.height / 2)) / radius, -1, 1);
       if (side === "left") {
-        axes.yaw = nx;
+        axes.yaw = shapeAxis(nx);
         axes.throttle = clamp((1 - ny) / 2, 0, 1);
       } else {
-        axes.roll = nx;
-        axes.pitch = -ny;
+        axes.roll = shapeAxis(nx);
+        axes.pitch = shapeAxis(-ny);
       }
       render();
     }
@@ -101,12 +131,14 @@
         if (!dragging[side]) return;
         activePointers[side] = null;
         dragging[side] = false;
-        // Пружинный возврат: yaw/roll/pitch в 0, газ оставляем как есть для плавности.
-        if (side === "left") {
-          axes.yaw = 0;
-        } else {
-          axes.roll = 0;
-          axes.pitch = 0;
+        // Пружинный возврат (если включён): yaw/roll/pitch в 0, газ оставляем как есть.
+        if (tuning.springReturn) {
+          if (side === "left") {
+            axes.yaw = 0;
+          } else {
+            axes.roll = 0;
+            axes.pitch = 0;
+          }
         }
         render();
       }
@@ -123,16 +155,21 @@
     }
 
     // Обновляет оси с клавиатуры (газ — плавное удержание W/S, остальное — мгновенно).
-    function stepKeyboard(dt) {
-      if (pressedKeys.has("KeyW")) axes.throttle = clamp(axes.throttle + dt * 0.45, 0, 1);
-      if (pressedKeys.has("KeyS")) axes.throttle = clamp(axes.throttle - dt * 0.45, 0, 1);
+    function stepKeyboard(_dt) {
+      const thStep = clamp(Number(tuning.throttleStep) || 0.02, 0.005, 0.08);
+      if (pressedKeys.has("KeyW")) axes.throttle = clamp(axes.throttle + thStep, 0, 1);
+      if (pressedKeys.has("KeyS")) axes.throttle = clamp(axes.throttle - thStep, 0, 1);
 
+      const kMag = 0.6 * clamp(Number(tuning.rateScale) || 1, 0.3, 1.0);
       if (!dragging.left) {
-        axes.yaw = (pressedKeys.has("KeyD") ? 0.6 : 0) - (pressedKeys.has("KeyA") ? 0.6 : 0);
+        const yRaw = (pressedKeys.has("KeyD") ? 1 : 0) - (pressedKeys.has("KeyA") ? 1 : 0);
+        if (yRaw !== 0 || tuning.springReturn) axes.yaw = yRaw * kMag;
       }
       if (!dragging.right) {
-        axes.roll = (pressedKeys.has("ArrowRight") ? 0.6 : 0) - (pressedKeys.has("ArrowLeft") ? 0.6 : 0);
-        axes.pitch = (pressedKeys.has("ArrowUp") ? 0.6 : 0) - (pressedKeys.has("ArrowDown") ? 0.6 : 0);
+        const rRaw = (pressedKeys.has("ArrowRight") ? 1 : 0) - (pressedKeys.has("ArrowLeft") ? 1 : 0);
+        const pRaw = (pressedKeys.has("ArrowUp") ? 1 : 0) - (pressedKeys.has("ArrowDown") ? 1 : 0);
+        if (rRaw !== 0 || tuning.springReturn) axes.roll = rRaw * kMag;
+        if (pRaw !== 0 || tuning.springReturn) axes.pitch = pRaw * kMag;
       }
       render();
     }
@@ -192,6 +229,7 @@
     return {
       getAxes: function () { return Object.assign({}, axes); },
       reset: resetAxes,
+      configure: configure,
       destroy: function () { window.clearInterval(timer); },
     };
   }

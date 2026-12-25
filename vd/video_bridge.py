@@ -29,6 +29,9 @@ def build_ffmpeg_mjpeg_cmd(
     port: int,
     quality: int = 3,
     ffmpeg_bin: str = "ffmpeg",
+    fifo_size: int = 262144,
+    probesize: int = 131072,
+    analyzeduration: int = 350000,
 ) -> list[str]:
     """Собирает команду `ffmpeg` для низкозадержечного декодирования UDP MPEG-TS в JPEG.
 
@@ -38,8 +41,11 @@ def build_ffmpeg_mjpeg_cmd(
     if not (1 <= int(port) <= 65535):
         raise ValueError(f"Некорректный UDP-порт приёма видео: {port}")
     q = max(2, min(31, int(quality)))
+    fifo = max(32768, min(2097152, int(fifo_size)))
+    probe = max(32768, min(1048576, int(probesize)))
+    analyze = max(100000, min(2000000, int(analyzeduration)))
     host = bind_host.strip() or "0.0.0.0"
-    udp_url = f"udp://{host}:{int(port)}?fifo_size=262144&overrun_nonfatal=1"
+    udp_url = f"udp://{host}:{int(port)}?fifo_size={fifo}&overrun_nonfatal=1"
     return [
         ffmpeg_bin,
         "-hide_banner",
@@ -48,8 +54,8 @@ def build_ffmpeg_mjpeg_cmd(
         "-fflags", "nobuffer",
         "-flags", "low_delay",
         "-strict", "experimental",
-        "-analyzeduration", "350000",
-        "-probesize", "131072",
+        "-analyzeduration", str(analyze),
+        "-probesize", str(probe),
         "-f", "mpegts",
         "-i", udp_url,
         "-an",
@@ -309,11 +315,33 @@ class VideoBridge:
                 "last_error": self._last_error,
             }
 
+    def restart_if_running(self) -> bool:
+        """Перезапускает `ffmpeg` с новыми настройками качества/буфера, если приём активен."""
+        with self._cond:
+            if not self._running:
+                return False
+            port = self._port
+            host = self.bind_host
+        self.stop()
+        self.start(port=port, bind_host=host)
+        return True
+
     def _run_loop(self) -> None:
         """Запускает и при сбоях аккуратно перезапускает декодер `ffmpeg`."""
         while not self._stop_evt.is_set():
+            cfg = self.db.get_settings()
+            q = int(cfg.get("video_quality", 3))
+            fifo = int(cfg.get("video_fifo_size", 262144))
+            probe = int(cfg.get("video_probesize", 131072))
             with self._cond:
-                cmd = build_ffmpeg_mjpeg_cmd(self.bind_host, self._port, ffmpeg_bin=self.ffmpeg_bin)
+                cmd = build_ffmpeg_mjpeg_cmd(
+                    self.bind_host,
+                    self._port,
+                    quality=q,
+                    ffmpeg_bin=self.ffmpeg_bin,
+                    fifo_size=fifo,
+                    probesize=probe,
+                )
             proc: subprocess.Popen[bytes] | None = None
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

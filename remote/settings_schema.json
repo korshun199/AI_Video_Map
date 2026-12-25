@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "description": "Единый реестр настраиваемых параметров веб-пульта Маша Т16 (и база для PySide6). Один источник правды для валидации и UI.",
+  "groups": [
+    { "id": "appearance", "label": "Цвета" },
+    { "id": "typography", "label": "Шрифты" },
+    { "id": "layout", "label": "Раскладка" },
+    { "id": "sticks", "label": "Стики" },
+    { "id": "video", "label": "Видео" },
+    { "id": "network", "label": "Связь" },
+    { "id": "branding", "label": "Тексты" }
+  ],
+  "theme_presets": {
+    "dark_aviation": {
+      "label": "Тёмная (авиационная)",
+      "colors": {
+        "color_bg": "#0f141b",
+        "color_panel": "#161e27",
+        "color_panel_alt": "#1d2733",
+        "color_border": "#2a3748",
+        "color_text": "#e6edf5",
+        "color_muted": "#8ea0b5",
+        "color_accent": "#38bdf8",
+        "color_accent_text": "#06202e",
+        "color_ok": "#22c55e",
+        "color_warn": "#f59e0b",
+        "color_danger": "#ef4444",
+        "color_hud_sky": "#195180",
+        "color_hud_ground": "#5c3b21"
+      }
+    },
+    "light_field": {
+      "label": "Светлая (полевая)",
+      "colors": {
+        "color_bg": "#eef2f6",
+        "color_panel": "#ffffff",
+        "color_panel_alt": "#f3f6fa",
+        "color_border": "#d0dae6",
+        "color_text": "#16202b",
+        "color_muted": "#5a6b7f",
+        "color_accent": "#0284c7",
+        "color_accent_text": "#ffffff",
+        "color_ok": "#16a34a",
+        "color_warn": "#d97706",
+        "color_danger": "#dc2626",
+        "color_hud_sky": "#1d6fa5",
+        "color_hud_ground": "#6e4726"
+      }
+    },
+    "sun_contrast": {
+      "label": "Яркое солнце (контраст)",
+      "colors": {
+        "color_bg": "#ffffff",
+        "color_panel": "#f8fafc",
+        "color_panel_alt": "#e2e8f0",
+        "color_border": "#475569",
+        "color_text": "#020617",
+        "color_muted": "#334155",
+        "color_accent": "#0055cc",
+        "color_accent_text": "#ffffff",
+        "color_ok": "#047857",
+        "color_warn": "#b45309",
+        "color_danger": "#b91c1c",
+        "color_hud_sky": "#0f4c81",
+        "color_hud_ground": "#523117"
+      }
+    }
+  },
+  "fields": [
+    { "key": "active_theme", "group": "appearance", "label": "Пресет темы", "type": "select", "default": "dark_aviation", "scope": "server", "options": [["dark_aviation", "Тёмная (авиационная)"], ["light_field", "Светлая (полевая)"], ["sun_contrast", "Яркое солнце (контраст)"]] },
+    { "key": "color_custom_enabled", "group": "appearance", "label": "Свои цвета поверх пресета", "type": "bool", "default": false, "scope": "device" },
+    { "key": "color_bg", "group": "appearance", "label": "Фон окна", "type": "color", "default": "#0f141b", "scope": "device", "css_var": "--bg" },
+    { "key": "color_panel", "group": "appearance", "label": "Фон панелей", "type": "color", "default": "#161e27", "scope": "device", "css_var": "--panel" },
+    { "key": "color_panel_alt", "group": "appearance", "label": "Фон карточек и кнопок", "type": "color", "default": "#1d2733", "scope": "device", "css_var": "--panel-alt" },
+    { "key": "color_border", "group": "appearance", "label": "Рамки и границы", "type": "color", "default": "#2a3748", "scope": "device", "css_var": "--border" },
+    { "key": "color_text", "group": "appearance", "label": "Основной текст", "type": "color", "default": "#e6edf5", "scope": "device", "css_var": "--text" },
+    { "key": "color_muted", "group": "appearance", "label": "Приглушённый текст", "type": "color", "default": "#8ea0b5", "scope": "device", "css_var": "--muted" },
+    { "key": "color_accent", "group": "appearance", "label": "Акцент", "type": "color", "default": "#38bdf8", "scope": "device", "css_var": "--accent" },
+    { "key": "color_accent_text", "group": "appearance", "label": "Текст на акценте", "type": "color", "default": "#06202e", "scope": "device", "css_var": "--accent-text" },
+    { "key": "color_ok", "group": "appearance", "label": "Цвет OK / Онлайн", "type": "color", "default": "#22c55e", "scope": "device", "css_var": "--ok" },
+    { "key": "color_warn", "group": "appearance", "label": "Цвет Предупреждение", "type": "color", "default": "#f59e0b", "scope": "device", "css_var": "--warn" },
+    { "key": "color_danger", "group": "appearance", "label": "Цвет Опасность / E-STOP", "type": "color", "default": "#ef4444", "scope": "device", "css_var": "--danger" },
+    { "key": "color_hud_sky", "group": "appearance", "label": "Горизонт: небо", "type": "color", "default": "#195180", "scope": "device", "css_var": "--hud-sky" },
+    { "key": "color_hud_ground", "group": "appearance", "label": "Горизонт: земля", "type": "color", "default": "#5c3b21", "scope": "device", "css_var": "--hud-ground" },
+
+    { "key": "font_ui", "group": "typography", "label": "Шрифт интерфейса", "type": "select", "default": "system", "scope": "device", "options": [["system", "Системный"], ["inter", "Sans (Arial / Helvetica)"], ["dejavu", "DejaVu Sans"], ["ubuntu", "Ubuntu / Roboto"], ["mono", "Моноширинный"]] },
+    { "key": "font_mono", "group": "typography", "label": "Шрифт цифр и лога", "type": "select", "default": "system_mono", "scope": "device", "options": [["system_mono", "Системный Mono"], ["dejavu_mono", "DejaVu Sans Mono"], ["liberation_mono", "Liberation Mono"], ["courier", "Courier New"]] },
+    { "key": "font_size_base", "group": "typography", "label": "Базовый шрифт", "type": "range", "default": 13, "min": 10, "max": 20, "step": 1, "unit": "px", "scope": "device", "css_var": "--font-size-base" },
+    { "key": "font_size_small", "group": "typography", "label": "Мелкий текст", "type": "range", "default": 11, "min": 9, "max": 16, "step": 1, "unit": "px", "scope": "device", "css_var": "--font-size-small" },
+    { "key": "font_size_btn", "group": "typography", "label": "Шрифт кнопок", "type": "range", "default": 12, "min": 10, "max": 18, "step": 1, "unit": "px", "scope": "device", "css_var": "--font-size-btn" },
+    { "key": "font_size_title", "group": "typography", "label": "Заголовок", "type": "range", "default": 15, "min": 12, "max": 26, "step": 1, "unit": "px", "scope": "device", "css_var": "--font-size-title" },
+    { "key": "font_size_log", "group": "typography", "label": "Шрифт журнала", "type": "range", "default": 11, "min": 9, "max": 18, "step": 1, "unit": "px", "scope": "device", "css_var": "--font-size-log" },
+    { "key": "ui_radius", "group": "typography", "label": "Скругление панелей", "type": "range", "default": 10, "min": 0, "max": 24, "step": 1, "unit": "px", "scope": "device", "css_var": "--ui-radius" },
+    { "key": "btn_radius", "group": "typography", "label": "Скругление кнопок", "type": "range", "default": 8, "min": 0, "max": 24, "step": 1, "unit": "px", "scope": "device", "css_var": "--btn-radius" },
+    { "key": "ui_gap", "group": "typography", "label": "Отступы между блоками", "type": "range", "default": 12, "min": 4, "max": 24, "step": 1, "unit": "px", "scope": "device", "css_var": "--ui-gap" },
+
+    { "key": "layout_video_pos", "group": "layout", "label": "Положение окна видео", "type": "select", "default": "left", "scope": "device", "options": [["left", "Слева"], ["right", "Справа"], ["top", "Сверху (широкое)"]] },
+    { "key": "video_max_w", "group": "layout", "label": "Макс. ширина видео", "type": "range", "default": 440, "min": 240, "max": 1200, "step": 10, "unit": "px", "scope": "device", "css_var": "--video-max-w" },
+    { "key": "video_max_h", "group": "layout", "label": "Макс. высота видео", "type": "range", "default": 300, "min": 160, "max": 720, "step": 10, "unit": "px", "scope": "device", "css_var": "--video-max-h" },
+    { "key": "video_large_scale", "group": "layout", "label": "Высота «Крупно»", "type": "range", "default": 540, "min": 320, "max": 900, "step": 20, "unit": "px", "scope": "device", "css_var": "--video-large-h" },
+    { "key": "horizon_size", "group": "layout", "label": "Размер авиагоризонта", "type": "range", "default": 190, "min": 110, "max": 300, "step": 10, "unit": "px", "scope": "device", "css_var": "--horizon-size" },
+    { "key": "log_height", "group": "layout", "label": "Высота журнала", "type": "range", "default": 190, "min": 90, "max": 420, "step": 10, "unit": "px", "scope": "device", "css_var": "--log-height" },
+    { "key": "show_log_panel", "group": "layout", "label": "Показывать журнал (ПК)", "type": "bool", "default": true, "scope": "device" },
+    { "key": "show_rc_bars", "group": "layout", "label": "Показывать полосы CH1..CH4", "type": "bool", "default": true, "scope": "device" },
+    { "key": "show_pkt_stats", "group": "layout", "label": "Показывать счётчики пакетов", "type": "bool", "default": true, "scope": "device" },
+    { "key": "show_shots_strip", "group": "layout", "label": "Показывать мини-ленту снимков", "type": "bool", "default": true, "scope": "device" },
+    { "key": "show_kbd_hints", "group": "layout", "label": "Показывать подсказки клавиш", "type": "bool", "default": true, "scope": "device" },
+    { "key": "hud_enabled", "group": "layout", "label": "Показывать HUD на видео", "type": "bool", "default": true, "scope": "server" },
+    { "key": "show_grid", "group": "layout", "label": "Показывать сетку на видео", "type": "bool", "default": true, "scope": "server" },
+    { "key": "hud_opacity", "group": "layout", "label": "Прозрачность HUD", "type": "range", "default": 0.9, "min": 0.2, "max": 1.0, "step": 0.05, "scope": "server", "css_var": "--hud-opacity" },
+
+    { "key": "stick_size_desktop", "group": "sticks", "label": "Размер стиков (ПК)", "type": "range", "default": 148, "min": 96, "max": 240, "step": 4, "unit": "px", "scope": "device", "css_var": "--stick-size" },
+    { "key": "stick_size_mobile", "group": "sticks", "label": "Размер стиков (телефон)", "type": "range", "default": 124, "min": 84, "max": 190, "step": 4, "unit": "px", "scope": "device", "css_var": "--stick-size-mobile" },
+    { "key": "stick_knob_size", "group": "sticks", "label": "Диаметр ручки стика", "type": "range", "default": 44, "min": 28, "max": 72, "step": 2, "unit": "px", "scope": "device", "css_var": "--stick-knob-size" },
+    { "key": "stick_deadzone", "group": "sticks", "label": "Мёртвая зона стиков", "type": "range", "default": 0.04, "min": 0.0, "max": 0.25, "step": 0.01, "scope": "device" },
+    { "key": "stick_expo", "group": "sticks", "label": "Экспонента (плавность центра)", "type": "range", "default": 0.0, "min": 0.0, "max": 0.8, "step": 0.05, "scope": "device" },
+    { "key": "stick_rate_scale", "group": "sticks", "label": "Чувствительность осей", "type": "range", "default": 1.0, "min": 0.3, "max": 1.0, "step": 0.05, "scope": "device" },
+    { "key": "throttle_step", "group": "sticks", "label": "Шаг газа с клавиатуры (W/S)", "type": "range", "default": 0.02, "min": 0.005, "max": 0.08, "step": 0.005, "scope": "device" },
+    { "key": "stick_spring_return", "group": "sticks", "label": "Пружинный возврат R/P/Y", "type": "bool", "default": true, "scope": "device" },
+    { "key": "stick_swap_sides", "group": "sticks", "label": "Поменять стики местами", "type": "bool", "default": false, "scope": "device" },
+
+    { "key": "auto_start_profile", "group": "video", "label": "Стартовый профиль видео", "type": "select", "default": "ppp", "scope": "server", "options": [["off", "off (выключено)"], ["ppp", "ppp (320×240, 32k)"], ["lte", "lte (320×240, 240k)"], ["hd", "hd (640×480, 600k)"]] },
+    { "key": "video_quality", "group": "video", "label": "Качество JPEG (ffmpeg q:v, меньше = лучше)", "type": "range", "default": 3, "min": 2, "max": 12, "step": 1, "scope": "server" },
+    { "key": "video_fifo_size", "group": "video", "label": "Буфер UDP видео (байт)", "type": "select", "default": "262144", "scope": "server", "options": [["65536", "64 КБ (мин. задержка)"], ["131072", "128 КБ"], ["262144", "256 КБ (баланс)"], ["524288", "512 КБ (стабильнее)"]] },
+    { "key": "video_probesize", "group": "video", "label": "Размер анализа потока (probesize)", "type": "select", "default": "131072", "scope": "server", "options": [["65536", "64 КБ (быстрый старт)"], ["131072", "128 КБ (по умолчанию)"], ["262144", "256 КБ (надёжнее)"]] },
+    { "key": "video_fit", "group": "video", "label": "Масштабирование кадра", "type": "select", "default": "contain", "scope": "device", "options": [["contain", "Целиком (contain)"], ["cover", "Заполнить (cover)"]] },
+
+    { "key": "target_host", "group": "network", "label": "Адрес борта (target_host)", "type": "text", "default": "10.77.0.2", "scope": "server" },
+    { "key": "target_port", "group": "network", "label": "UDP порт борта (target_port)", "type": "number", "default": 14600, "min": 1, "max": 65535, "step": 1, "scope": "server" },
+    { "key": "video_port", "group": "network", "label": "UDP порт видео (video_port)", "type": "number", "default": 14610, "min": 1, "max": 65535, "step": 1, "scope": "server" },
+    { "key": "rate_hz", "group": "network", "label": "Частота команд, Гц", "type": "number", "default": 25, "min": 5, "max": 50, "step": 1, "scope": "server" },
+    { "key": "stale_ms", "group": "network", "label": "Таймаут телеметрии, мс", "type": "number", "default": 1000, "min": 200, "max": 5000, "step": 50, "scope": "server" },
+    { "key": "input_source", "group": "network", "label": "Источник ввода по умолчанию", "type": "select", "default": "keyboard", "scope": "server", "options": [["keyboard", "Клавиатура"], ["touch", "Сенсор / Стики"], ["gamepad", "Геймпад"]] },
+    { "key": "batt_warn_v", "group": "network", "label": "Порог батареи: жёлтый, В", "type": "number", "default": 22.2, "min": 3.0, "max": 60.0, "step": 0.1, "scope": "server" },
+    { "key": "batt_danger_v", "group": "network", "label": "Порог батареи: красный, В", "type": "number", "default": 21.0, "min": 3.0, "max": 60.0, "step": 0.1, "scope": "server" },
+
+    { "key": "app_title", "group": "branding", "label": "Название пульта", "type": "text", "default": "Маша Т16", "scope": "server" },
+    { "key": "app_version", "group": "branding", "label": "Версия", "type": "text", "default": "v.1.0", "scope": "server" },
+    { "key": "app_subtitle", "group": "branding", "label": "Подзаголовок", "type": "text", "default": "Пульт управления БПЛА", "scope": "server" },
+    { "key": "channel_label", "group": "branding", "label": "Подпись канала связи", "type": "text", "default": "VPS WireGuard · UDP 25 Гц", "scope": "server" }
+  ]
+}

@@ -13,6 +13,8 @@
   const app = {
     user: null,
     settings: {},
+    settingsSchema: null,
+    deviceSettings: {},
     state: {},
     ws: null,
     wsReconnectTimer: null,
@@ -69,10 +71,18 @@
     return false;
   }
 
-  // Применяет тему, HUD и сетку из настроек.
+  // Применяет тему, цвета, шрифты, раскладку, HUD, сетку и параметры стиков из настроек.
   function applyUiSettings(s) {
+    if (global.SettingsUI) {
+      app.deviceSettings = global.SettingsUI.loadDeviceConfig();
+      app.settings = global.SettingsUI.mergeSettings(app.settingsSchema, s || app.settings, app.deviceSettings);
+      global.SettingsUI.applyVisualSettings(app, app.settings);
+      const tlm = app.state && app.state.telemetry;
+      drawHorizon(Number((tlm && tlm.roll_deg) || 0), Number((tlm && tlm.pitch_deg) || 0));
+      return;
+    }
     app.settings = Object.assign({}, app.settings, s || {});
-    const theme = app.settings.active_theme === "light" ? "light" : "dark_aviation";
+    const theme = app.settings.active_theme === "light" ? "light_field" : (app.settings.active_theme || "dark_aviation");
     document.documentElement.setAttribute("data-theme", theme);
     const hud = $("video-hud");
     const grid = $("video-grid");
@@ -104,10 +114,13 @@
     ctx.rotate((-rollDeg * Math.PI) / 180);
     const pitchPx = Math.max(-62, Math.min(62, pitchDeg * 2.1));
 
-    // Небо и земля.
-    ctx.fillStyle = "#195180";
+    // Небо и земля (цвета берутся из CSS-переменных, управляемых через Настройки).
+    const cs = window.getComputedStyle(document.documentElement);
+    const skyCol = cs.getPropertyValue("--hud-sky").trim() || "#195180";
+    const gndCol = cs.getPropertyValue("--hud-ground").trim() || "#5c3b21";
+    ctx.fillStyle = skyCol;
     ctx.fillRect(-size, -size * 2 + pitchPx, size * 2, size * 2);
-    ctx.fillStyle = "#5c3b21";
+    ctx.fillStyle = gndCol;
     ctx.fillRect(-size, pitchPx, size * 2, size * 2);
 
     // Линия горизонта и риски тангажа.
@@ -284,7 +297,9 @@
     $("t-volt").textContent = Number(tlm.batt_v || 0).toFixed(2) + " В";
     const voltEl = $("t-volt");
     const bv = Number(tlm.batt_v || 0);
-    voltEl.className = bv <= 0.1 ? "" : (bv < 21.0 ? "val-danger" : (bv < 22.2 ? "val-warn" : "val-ok"));
+    const warnV = Number(app.settings.batt_warn_v || 22.2);
+    const dangerV = Number(app.settings.batt_danger_v || 21.0);
+    voltEl.className = bv <= 0.1 ? "" : (bv < dangerV ? "val-danger" : (bv < warnV ? "val-warn" : "val-ok"));
     $("t-amp").textContent = Number(tlm.batt_a || 0).toFixed(2) + " А";
     drawHorizon(roll, pitch);
 
@@ -420,6 +435,10 @@
     drawHorizon(0, 0);
 
     try {
+      const sRes = await apiFetch("api/settings/schema");
+      app.settingsSchema = sRes.schema;
+    } catch (_err) {}
+    try {
       const cfg = await apiFetch("api/settings");
       applyUiSettings(cfg.settings);
     } catch (err) {
@@ -454,6 +473,9 @@
           }
         },
       });
+      if (typeof app.axisCtrl.configure === "function") {
+        app.axisCtrl.configure(app.settings);
+      }
     }
 
     openWebSocket();
@@ -489,6 +511,10 @@
 
   // Автопроверка существующей сессии при открытии страницы.
   (async function bootstrap() {
+    if (global.SettingsUI) {
+      app.deviceSettings = global.SettingsUI.loadDeviceConfig();
+      global.SettingsUI.applyVisualSettings(app, app.deviceSettings);
+    }
     try {
       const me = await apiFetch("api/me");
       await enterApp(me.user);

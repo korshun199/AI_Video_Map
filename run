@@ -977,7 +977,7 @@ action_vd_deploy() {
         --exclude='vd/__pycache__' \
         --exclude='vd/*.sqlite3*' \
         --exclude='*.pyc' \
-        -cf - vd remote/__init__.py remote/protocol.py remote/ui_config.json \
+        -cf - vd remote/__init__.py remote/protocol.py remote/ui_config.json remote/settings_schema.json \
         | ssh "${target}" "tar -C '${dst}' -xf - && chmod +x '${dst}/vd/deploy/enable_vps.sh'" || {
             echo -e "${RED}[ОШИБКА] Ошибка при копировании файлов на ${target}${RESET}" >&2
             return 1
