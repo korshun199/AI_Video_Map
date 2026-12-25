@@ -1,0 +1,184 @@
+/* Модуль управления осями: виртуальные стики (мышь/тач) и клавиатура.
+ * Все значения нормализованы: roll/pitch/yaw в [-1..1], throttle в [0..1].
+ */
+(function (global) {
+  "use strict";
+
+  // Ограничивает число заданным диапазоном [min, max].
+  function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
+  }
+
+  // Создаёт контроллер виртуальных стиков и клавиатуры для веб-пульта.
+  function createAxisController(options) {
+    // Текущие значения осей управления.
+    const axes = { roll: 0, pitch: 0, yaw: 0, throttle: 0 };
+    // Состояние зажатых клавиш клавиатуры.
+    const pressedKeys = new Set();
+    // Элементы интерфейса стиков.
+    const leftPad = options.leftPad;
+    const rightPad = options.rightPad;
+    const leftKnob = leftPad ? leftPad.querySelector(".stick-knob") : null;
+    const rightKnob = rightPad ? rightPad.querySelector(".stick-knob") : null;
+    const leftLabel = options.leftLabel;
+    const rightLabel = options.rightLabel;
+    // Флаг активного перетаскивания левого/правого стика.
+    const dragging = { left: false, right: false };
+    // Колбэки отправки осей и аварийной остановки.
+    const onSend = options.onSend || function () {};
+    const onEstop = options.onEstop || function () {};
+
+    // Обновляет положение ручек стиков и текстовые подписи осей.
+    function render() {
+      if (leftKnob && leftPad) {
+        const lx = 50 + axes.yaw * 38;
+        const ly = 50 + (1 - axes.throttle * 2) * 38;
+        leftKnob.style.left = clamp(lx, 12, 88) + "%";
+        leftKnob.style.top = clamp(ly, 12, 88) + "%";
+      }
+      if (rightKnob && rightPad) {
+        const rx = 50 + axes.roll * 38;
+        const ry = 50 - axes.pitch * 38;
+        rightKnob.style.left = clamp(rx, 12, 88) + "%";
+        rightKnob.style.top = clamp(ry, 12, 88) + "%";
+      }
+      if (leftLabel) {
+        leftLabel.textContent = "T:" + axes.throttle.toFixed(2) + " Y:" + axes.yaw.toFixed(2);
+      }
+      if (rightLabel) {
+        rightLabel.textContent = "R:" + axes.roll.toFixed(2) + " P:" + axes.pitch.toFixed(2);
+      }
+    }
+
+    // Немедленно сбрасывает все оси в безопасное нулевое состояние.
+    function resetAxes(sendNow) {
+      axes.roll = 0;
+      axes.pitch = 0;
+      axes.yaw = 0;
+      axes.throttle = 0;
+      render();
+      if (sendNow !== false) {
+        onSend({ roll: 0, pitch: 0, yaw: 0, throttle: 0, source: "reset" });
+      }
+    }
+
+    // Преобразует координаты указателя внутри площадки стика в оси.
+    function applyPointer(side, pad, clientX, clientY) {
+      const rect = pad.getBoundingClientRect();
+      const radius = Math.max(10, rect.width / 2 - 14);
+      const nx = clamp((clientX - (rect.left + rect.width / 2)) / radius, -1, 1);
+      const ny = clamp((clientY - (rect.top + rect.height / 2)) / radius, -1, 1);
+      if (side === "left") {
+        axes.yaw = nx;
+        axes.throttle = clamp((1 - ny) / 2, 0, 1);
+      } else {
+        axes.roll = nx;
+        axes.pitch = -ny;
+      }
+      render();
+    }
+
+    // Подключает pointer-события (мышь и тач) к площадке стика.
+    function bindPad(side, pad) {
+      if (!pad) return;
+      pad.addEventListener("pointerdown", function (ev) {
+        dragging[side] = true;
+        pad.setPointerCapture(ev.pointerId);
+        applyPointer(side, pad, ev.clientX, ev.clientY);
+      });
+      pad.addEventListener("pointermove", function (ev) {
+        if (!dragging[side]) return;
+        applyPointer(side, pad, ev.clientX, ev.clientY);
+      });
+      function release() {
+        if (!dragging[side]) return;
+        dragging[side] = false;
+        // Пружинный возврат: yaw/roll/pitch в 0, газ оставляем как есть для плавности.
+        if (side === "left") {
+          axes.yaw = 0;
+        } else {
+          axes.roll = 0;
+          axes.pitch = 0;
+        }
+        render();
+      }
+      pad.addEventListener("pointerup", release);
+      pad.addEventListener("pointercancel", release);
+    }
+
+    // Проверяет, находится ли фокус в текстовом поле ввода.
+    function isTypingTarget(el) {
+      if (!el) return false;
+      const tag = (el.tagName || "").toUpperCase();
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    }
+
+    // Обновляет оси с клавиатуры (газ — плавное удержание W/S, остальное — мгновенно).
+    function stepKeyboard(dt) {
+      if (pressedKeys.has("KeyW")) axes.throttle = clamp(axes.throttle + dt * 0.45, 0, 1);
+      if (pressedKeys.has("KeyS")) axes.throttle = clamp(axes.throttle - dt * 0.45, 0, 1);
+
+      if (!dragging.left) {
+        axes.yaw = (pressedKeys.has("KeyD") ? 0.6 : 0) - (pressedKeys.has("KeyA") ? 0.6 : 0);
+      }
+      if (!dragging.right) {
+        axes.roll = (pressedKeys.has("ArrowRight") ? 0.6 : 0) - (pressedKeys.has("ArrowLeft") ? 0.6 : 0);
+        axes.pitch = (pressedKeys.has("ArrowUp") ? 0.6 : 0) - (pressedKeys.has("ArrowDown") ? 0.6 : 0);
+      }
+      render();
+    }
+
+    document.addEventListener("keydown", function (ev) {
+      if (isTypingTarget(ev.target)) return;
+      if (ev.code === "Space") {
+        ev.preventDefault();
+        resetAxes(false);
+        onEstop();
+        return;
+      }
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].indexOf(ev.code) >= 0) {
+        ev.preventDefault();
+      }
+      pressedKeys.add(ev.code);
+    });
+
+    document.addEventListener("keyup", function (ev) {
+      pressedKeys.delete(ev.code);
+    });
+
+    window.addEventListener("blur", function () {
+      pressedKeys.clear();
+      dragging.left = false;
+      dragging.right = false;
+      axes.yaw = 0;
+      axes.roll = 0;
+      axes.pitch = 0;
+      render();
+    });
+
+    bindPad("left", leftPad);
+    bindPad("right", rightPad);
+    render();
+
+    // Таймер 20 Гц для плавного шага клавиатуры и отправки осей по WebSocket.
+    const timer = window.setInterval(function () {
+      stepKeyboard(0.05);
+      const source = dragging.left || dragging.right ? "touch" : "keyboard";
+      onSend({
+        roll: Number(axes.roll.toFixed(3)),
+        pitch: Number(axes.pitch.toFixed(3)),
+        yaw: Number(axes.yaw.toFixed(3)),
+        throttle: Number(axes.throttle.toFixed(3)),
+        source: source,
+      });
+    }, 50);
+
+    return {
+      getAxes: function () { return Object.assign({}, axes); },
+      reset: resetAxes,
+      destroy: function () { window.clearInterval(timer); },
+    };
+  }
+
+  global.createAxisController = createAxisController;
+})(window);

@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ru" data-theme="dark_aviation">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Маша Т16 v.1.0 — Веб-пульт</title>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <!-- Экран входа по паролю (cookie-сессия) -->
+  <section id="login-view" class="login-screen">
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="brand">
+        <span class="logo-dot" aria-hidden="true">✦</span>
+        <div>
+          <h1>Маша Т16 <small>v.1.0</small></h1>
+          <p class="muted">Веб-пульт управления БПЛА</p>
+        </div>
+      </div>
+      <label class="field">
+        <span>Пароль доступа</span>
+        <input id="login-password" type="password" placeholder="Введите пароль" required autofocus>
+      </label>
+      <div id="login-error" class="form-error" hidden></div>
+      <button id="login-submit" type="submit" class="btn btn-accent btn-lg">Войти в пульт</button>
+      <p class="hint muted">Тестовый контур: сессия хранится в HttpOnly cookie</p>
+    </form>
+  </section>
+
+  <!-- Основной интерфейс пульта -->
+  <div id="app-view" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="logo-dot" aria-hidden="true">✦</span>
+        <strong class="title">Маша Т16 <small>v.1.0</small></strong>
+        <span id="badge-link" class="badge badge-off">НЕТ СВЯЗИ</span>
+        <span id="badge-fc" class="badge badge-off">FC: —</span>
+        <span id="badge-arm" class="badge badge-safe">DISARM</span>
+        <span id="badge-wd" class="badge badge-off" hidden>WATCHDOG</span>
+      </div>
+      <div class="topbar-right">
+        <span id="stat-rtt" class="stat">RTT: —</span>
+        <span id="stat-loss" class="stat">Потери: —</span>
+        <span id="stat-batt" class="stat">АКБ: —</span>
+        <span id="stat-temp" class="stat">OPi: —</span>
+        <button id="btn-connect" class="btn btn-accent">Подключить</button>
+        <button id="btn-open-test" class="btn">ТЕСТ</button>
+        <button id="btn-open-settings" class="btn">Настройки</button>
+        <button id="btn-logout" class="btn btn-ghost">Выход</button>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Левая колонка: видео, HUD, управление камерой -->
+      <section class="panel video-panel">
+        <div class="video-stage">
+          <img id="video-img" alt="Видеопоток с камеры БПЛА" hidden>
+          <div id="video-placeholder" class="video-placeholder">
+            <p>Нет активного видеопотока</p>
+            <small class="muted">Нажмите «Подключить» и выберите профиль камеры</small>
+          </div>
+          <div id="video-grid" class="video-grid" hidden></div>
+          <div id="video-hud" class="video-hud">
+            <div><span id="hud-mode">STABILIZE</span> · <span id="hud-alt">0.00 м</span> · <span id="hud-yaw">0°</span></div>
+            <div><span id="hud-rp">R 0.0° / P 0.0°</span> · <span id="hud-fps">0 fps</span></div>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-sm" data-video="ppp">PPP 320×240</button>
+          <button class="btn btn-sm" data-video="lte">LTE 240k</button>
+          <button class="btn btn-sm" data-video="wifi">Wi-Fi HD</button>
+          <button class="btn btn-sm" data-video="cycle">Сменить профиль</button>
+          <button class="btn btn-sm" id="btn-shot">Скриншот</button>
+          <button class="btn btn-sm" id="btn-esp-led">Светофор ESP: <span id="esp-state">—</span></button>
+          <span class="spacer"></span>
+          <span id="video-meta" class="muted mono">кадров: 0</span>
+        </div>
+      </section>
+
+      <!-- Правая колонка: авиагоризонт, режимы, ARM/E-STOP, стики -->
+      <section class="panel control-panel">
+        <div class="horizon-row">
+          <canvas id="horizon-canvas" width="160" height="160" aria-label="Авиагоризонт"></canvas>
+          <div class="telemetry-grid mono">
+            <div><span class="muted">Крен:</span> <b id="t-roll">0.0°</b></div>
+            <div><span class="muted">Тангаж:</span> <b id="t-pitch">0.0°</b></div>
+            <div><span class="muted">Курс:</span> <b id="t-yaw">0.0°</b></div>
+            <div><span class="muted">Высота:</span> <b id="t-alt">0.00 м</b></div>
+            <div><span class="muted">Напр.:</span> <b id="t-volt">0.00 В</b></div>
+            <div><span class="muted">Ток:</span> <b id="t-amp">0.00 А</b></div>
+          </div>
+        </div>
+
+        <div class="mode-row">
+          <button class="btn btn-sm mode-btn" data-mode="STABILIZE">STABILIZE</button>
+          <button class="btn btn-sm mode-btn" data-mode="ALT_HOLD">ALT_HOLD</button>
+          <button class="btn btn-sm mode-btn" data-mode="GUIDED_NOGPS">GUIDED_NG</button>
+          <button class="btn btn-sm mode-btn" data-mode="LAND">LAND</button>
+        </div>
+
+        <div class="arm-row">
+          <button id="btn-arm" class="btn btn-warn btn-lg">ARM</button>
+          <button id="btn-disarm" class="btn btn-lg">DISARM</button>
+          <button id="btn-estop" class="btn btn-danger btn-lg">E-STOP</button>
+        </div>
+        <div id="arm-hint" class="muted small">Двухшаговый ARM работает только при газе ≤ 5%.</div>
+
+        <div class="sticks-row">
+          <div class="stick-wrap">
+            <div id="stick-left" class="stick-pad" data-stick="left">
+              <div class="stick-knob"></div>
+            </div>
+            <div class="stick-label mono" id="stick-left-val">T:0.00 Y:0.00</div>
+          </div>
+          <div class="stick-wrap">
+            <div id="stick-right" class="stick-pad" data-stick="right">
+              <div class="stick-knob"></div>
+            </div>
+            <div class="stick-label mono" id="stick-right-val">R:0.00 P:0.00</div>
+          </div>
+        </div>
+
+        <div class="toolbar slim">
+          <button id="btn-reset-axes" class="btn btn-sm">Сброс стиков</button>
+          <span class="muted small">Клавиатура: W/S газ · A/D курс · ↑↓←→ крен/тангаж · Пробел = E-STOP</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- Нижняя панель: журнал событий -->
+    <footer class="panel log-panel">
+      <div class="log-head">
+        <strong>Журнал событий</strong>
+        <span id="ws-status" class="muted small">WS: ожидание...</span>
+        <span class="spacer"></span>
+        <button id="btn-refresh-events" class="btn btn-sm">Обновить</button>
+        <button id="btn-clear-events" class="btn btn-sm btn-ghost">Очистить</button>
+      </div>
+      <div id="event-log" class="log-body mono"></div>
+    </footer>
+  </div>
+
+  <!-- Модальное окно ТЕСТ -->
+  <dialog id="dlg-test" class="modal">
+    <div class="modal-head">
+      <strong>Стендовая диагностика (ТЕСТ)</strong>
+      <button class="btn btn-sm btn-ghost" data-close="dlg-test">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="row">
+        <button id="btn-diag-sensors" class="btn btn-accent">Опрос датчиков (DIAG_SENSORS)</button>
+        <button id="btn-esp-cycle" class="btn">Светофор ESP: цикл</button>
+      </div>
+      <pre id="diag-output" class="diag-box mono">Ответ диагностики ещё не получен.</pre>
+      <hr>
+      <p class="warn-text">Проверка моторов разрешена только при DISARM и со снятыми винтами!</p>
+      <label class="check-row"><input id="chk-props-removed" type="checkbox"> Подтверждаю: пропеллеры сняты</label>
+      <div class="row">
+        <label class="field inline"><span>Мотор</span><select id="motor-idx"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        <label class="field inline"><span>Газ %</span><input id="motor-pct" type="number" min="1" max="15" value="5"></label>
+        <label class="field inline"><span>Сек</span><input id="motor-sec" type="number" min="0.5" max="3" step="0.5" value="1"></label>
+        <button id="btn-motor-start" class="btn btn-warn">Крутить</button>
+        <button id="btn-motor-stop" class="btn btn-danger">СТОП</button>
+      </div>
+      <div id="motor-result" class="muted small mono"></div>
+    </div>
+  </dialog>
+
+  <!-- Модальное окно Настройки -->
+  <dialog id="dlg-settings" class="modal">
+    <div class="modal-head">
+      <strong>Настройки пульта</strong>
+      <button class="btn btn-sm btn-ghost" data-close="dlg-settings">✕</button>
+    </div>
+    <form id="settings-form" class="modal-body">
+      <div class="grid-2">
+        <label class="field"><span>Адрес борта (target_host)</span><input id="set-host" type="text" required></label>
+        <label class="field"><span>UDP порт (target_port)</span><input id="set-port" type="number" required></label>
+        <label class="field"><span>Порт видео (video_port)</span><input id="set-vport" type="number" required></label>
+        <label class="field"><span>Частота, Гц (rate_hz)</span><input id="set-rate" type="number" step="1" required></label>
+        <label class="field"><span>Тема</span>
+          <select id="set-theme"><option value="dark_aviation">Тёмная (авиационная)</option><option value="light">Светлая</option></select>
+        </label>
+        <label class="field"><span>Стартовый профиль видео</span>
+          <select id="set-vprof"><option value="ppp">ppp</option><option value="lte">lte</option><option value="wifi">wifi</option></select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="check-row"><input id="set-hud" type="checkbox"> Показывать HUD</label>
+        <label class="check-row"><input id="set-grid" type="checkbox"> Сетка на видео</label>
+      </div>
+      <div class="row"><button type="submit" class="btn btn-accent">Сохранить настройки</button><span id="settings-msg" class="muted small"></span></div>
+      <hr>
+      <div class="grid-2">
+        <label class="field"><span>Старый пароль</span><input id="pwd-old" type="password"></label>
+        <label class="field"><span>Новый пароль</span><input id="pwd-new" type="password"></label>
+      </div>
+      <div class="row"><button id="btn-change-pwd" type="button" class="btn">Сменить пароль</button><span id="pwd-msg" class="muted small"></span></div>
+    </form>
+  </dialog>
+
+  <script src="static/controls.js"></script>
+  <script src="static/dialogs.js"></script>
+  <script src="static/app.js"></script>
+</body>
+</html>

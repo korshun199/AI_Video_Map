@@ -73,7 +73,7 @@ def wg_gen_keypair() -> tuple[str, str]:
 def render_configs(
     vps_endpoint: str,
     mtu: int = 1280,
-    keepalive: int = 20,
+    keepalive: int = 10,
     out_dir: Path | None = None,
     tpl_dir: Path | None = None,
     keygen_fn: Callable[[], tuple[str, str]] = wg_gen_keypair,
@@ -150,12 +150,13 @@ def run_selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "wg"
-        res = render_configs("203.0.113.10:51820", mtu=1280, keepalive=20, out_dir=out, keygen_fn=_fake_keygen)
+        res = render_configs("203.0.113.10:51820", mtu=1280, out_dir=out, keygen_fn=_fake_keygen)
         assert set(res.keys()) == {"vps", "opi5", "pc"}
         vps_txt = res["vps"].read_text(encoding="utf-8")
         opi_txt = res["opi5"].read_text(encoding="utf-8")
         assert "10.77.0.2/32" in vps_txt and "10.77.0.3/32" in vps_txt
         assert "AllowedIPs = 10.77.0.0/24" in opi_txt
+        assert "PersistentKeepalive = 10" in opi_txt
         assert "Endpoint = 203.0.113.10:51820" in opi_txt
     print("SELFTEST_OK")
     return 0
@@ -166,7 +167,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Генератор конфигов WireGuard в tmp/wg_secrets/")
     parser.add_argument("--endpoint", help="Внешний IP/домен и UDP-порт VPS, например 203.0.113.10:51820")
     parser.add_argument("--mtu", type=int, default=1280, help="MTU туннеля (для LTE рекомендуется 1280)")
-    parser.add_argument("--keepalive", type=int, default=20, help="PersistentKeepalive в секундах")
+    parser.add_argument("--keepalive", type=int, default=10, help="PersistentKeepalive в секундах (по умолчанию 10)")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Каталог вывода (должен быть вне Git)")
     parser.add_argument("--force", action="store_true", help="Перезаписать существующие конфиги")
     parser.add_argument("--selftest", action="store_true", help="Самопроверка шаблонов на заглушках")

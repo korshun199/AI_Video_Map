@@ -25,6 +25,11 @@ from remote.drone_agent import (
 )
 from remote.ground_app import GroundSession, monotonic_ms
 from remote.wg.gen_configs import WgConfigError, render_configs, validate_endpoint
+from remote.wg.set_wg_keepalive import (
+    DEFAULT_KEEPALIVE,
+    update_wg_conf_keepalive,
+    validate_keepalive,
+)
 from remote.wg.install_drone_agent_service import build_unit_text, write_unit_file
 from remote.ground_inputs import (
     InputError,
@@ -539,19 +544,42 @@ class WireGuardTemplateTests(unittest.TestCase):
             files = render_configs(
                 "203.0.113.10:51820",
                 mtu=1280,
-                keepalive=20,
                 out_dir=out,
                 keygen_fn=_fake_keygen,
             )
             self.assertEqual(set(files.keys()), {"vps", "opi5", "pc"})
             self.assertEqual(files["vps"].stat().st_mode & 0o777, 0o600)
             self.assertEqual(out.stat().st_mode & 0o777, 0o700)
-            self.assertIn("AllowedIPs = 10.77.0.0/24", files["opi5"].read_text(encoding="utf-8"))
-            self.assertIn("AllowedIPs = 10.77.0.0/24", files["pc"].read_text(encoding="utf-8"))
+            self.assertEqual(DEFAULT_KEEPALIVE, 10)
+            opi_txt = files["opi5"].read_text(encoding="utf-8")
+            pc_txt = files["pc"].read_text(encoding="utf-8")
+            self.assertIn("AllowedIPs = 10.77.0.0/24", opi_txt)
+            self.assertIn("PersistentKeepalive = 10", opi_txt)
+            self.assertIn("AllowedIPs = 10.77.0.0/24", pc_txt)
+            self.assertIn("PersistentKeepalive = 10", pc_txt)
             self.assertIn("ListenPort = 51820", files["vps"].read_text(encoding="utf-8"))
         # Повторный запуск без force должен отказаться перезаписывать ключи.
             with self.assertRaises(WgConfigError):
                 render_configs("203.0.113.10:51820", out_dir=out, keygen_fn=_fake_keygen, force=False)
+
+    def test_update_wg_conf_keepalive(self) -> None:
+        src = (
+            "[Interface]\n"
+            "Address = 10.77.0.2/24\n"
+            "PrivateKey = FAKE_KEY\n"
+            "\n"
+            "[Peer]\n"
+            "PublicKey = FAKE_VPS\n"
+            "AllowedIPs = 10.77.0.0/24\n"
+            "PersistentKeepalive = 20\n"
+        )
+        updated, prev = update_wg_conf_keepalive(src, 10)
+        self.assertEqual(prev, ["20"])
+        self.assertIn("PersistentKeepalive = 10", updated)
+        self.assertIn("PrivateKey = FAKE_KEY", updated)
+        self.assertEqual(validate_keepalive(10), 10)
+        with self.assertRaises(ValueError):
+            validate_keepalive(5)
 
 
 class ServiceProtocolAndBenchTests(unittest.TestCase):

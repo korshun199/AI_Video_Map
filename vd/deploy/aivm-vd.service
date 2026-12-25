@@ -1,0 +1,23 @@
+# Автозапуск веб-пульта «Маша Т16 v.1.0» на VPS (только loopback 127.0.0.1:8092).
+# Публичный доступ идёт строго через HTTPS-прокси nginx (/vd/).
+[Unit]
+Description=AI_Video_Map Web Cockpit (Маша Т16 v.1.0)
+After=network-online.target wg-quick@wg-drone.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oleg
+Group=oleg
+WorkingDirectory=/home/work/aivm-vd
+Environment=PYTHONUNBUFFERED=1
+Environment=VD_HOST=127.0.0.1
+Environment=VD_PORT=8092
+ExecStart=/usr/bin/python3 -m vd.server
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -107,6 +107,12 @@ show_help() {
     echo "  ./run opi-fix-time-rollback — Убрать настройку синхронизации времени OPi5"
     echo "  ./run opi-remote-deploy — Обновить файлы remote/ на OPi5 и проверить --selftest"
     echo "  ./run opi-agent-service [install|status|rollback] — Автозапуск drone_agent на OPi5"
+    echo "  ./run opi-wg-keepalive [10|status|rollback] — Установить PersistentKeepalive на OPi5 без разрыва"
+    echo "  ./run wg-keepalive [10] — Установить PersistentKeepalive в локальных конфигах и pc_wg0"
+    echo "  ./run fix-inotify   — Увеличить лимиты inotify (sudo, /etc/sysctl.d/99-inotify.conf)"
+    echo "  ./run fix-inotify-rollback — Откатить /etc/sysctl.d/99-inotify.conf (sudo)"
+    echo "  ./run vd-deploy [user@host] — Выкатить веб-пульт vd/ на VPS (без data/ и секретов)"
+    echo "  ./run vd-enable [user@host] — Включить автозапуск и https://systemio.ru/vd/ (sudo на VPS)"
     echo "  ./run opi-wifi-fix-rollback — Вернуть PPP-файл до исправления"
     echo "  ./run opi-wifi-diag — Read-only диагностика PPP и UART на Orange Pi"
     echo "  ./run opi-uart-check — Проверка стартового UART ESP32 с восстановлением PPP"
@@ -266,9 +272,16 @@ action_capture() {
         -i "${device}"
 }
 
-# Находит SSH-адрес Orange Pi по проверенному алиасу из ~/.bashrc.
+# Проверяет доступность TCP-порта 22 на хосте за заданный таймаут.
+_ssh_port_reachable() {
+    local host="$1" timeout_sec="$2"
+    python3 -B -c 'import socket, sys; socket.create_connection((sys.argv[1], 22), timeout=float(sys.argv[2])).close()' \
+        "$host" "$timeout_sec" >/dev/null 2>&1
+}
+
+# Находит SSH-адрес Orange Pi: сначала локальный адрес из ~/.bashrc, при недоступности — 10.77.0.2.
 orange_ssh_target() {
-    local alias_text target
+    local alias_text target user host
     if [[ -n "${ORANGE_SSH_TARGET:-}" ]]; then
         target="${ORANGE_SSH_TARGET}"
         if [[ ! "${target}" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
@@ -285,7 +298,36 @@ orange_ssh_target() {
         echo -e "${RED}[ОШИБКА] Не удалось безопасно разобрать ssh_orange_pi5${RESET}" >&2
         return 1
     fi
+    user="${target%@*}"
+    host="${target#*@}"
+    if _ssh_port_reachable "$host" "1.2"; then
+        printf '%s\n' "${target}"
+        return 0
+    fi
+    if [[ "$host" != "10.77.0.2" ]] && _ssh_port_reachable "10.77.0.2" "2.5"; then
+        printf '%s@10.77.0.2\n' "${user}"
+        return 0
+    fi
     printf '%s\n' "${target}"
+}
+
+# Заполняет глобальный массив ORANGE_SSH_OPTS опциями SSH для Orange Pi 5 (с HostKeyAlias).
+orange_fill_ssh_opts() {
+    local target="$1" timeout="${2:-10}"
+    ORANGE_SSH_OPTS=(-o "ConnectTimeout=${timeout}" -o StrictHostKeyChecking=yes)
+    if [[ "$target" == *@192.168.20.109 || "$target" == *@10.77.0.2 ]]; then
+        ORANGE_SSH_OPTS+=(-o HostKeyAlias=192.168.20.124)
+    fi
+}
+
+# Проверяет по /proc/device-tree/model, что SSH действительно ведёт на Orange Pi 5.
+orange_assert_model() {
+    local target="$1" model
+    model="$(ssh -o BatchMode=yes "${ORANGE_SSH_OPTS[@]}" "$target" "tr -d '\\000' </proc/device-tree/model")" || return 1
+    if [[ "$model" != 'Orange Pi 5' ]]; then
+        echo -e "${RED}[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}${RESET}" >&2
+        return 1
+    fi
 }
 
 # Передаёт короткую программу мигания без установки файлов на Orange Pi.
@@ -591,37 +633,27 @@ action_opi_wifi_dns() {
 
 # Настраивает синхронизацию времени chrony по IP (без RTC/DNS) и перезапускает WireGuard на Orange Pi 5.
 action_opi_fix_time() {
-    local target user wifi_target model payload mode utc_now
+    local target payload mode utc_now
+    local -a ORANGE_SSH_OPTS=()
     target="$(orange_ssh_target)" || return 1
-    user="${target%@*}"
-    wifi_target="${user}@192.168.20.109"
-    model="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.20.124 "$wifi_target" "tr -d '\000' </proc/device-tree/model")" || return 1
-    if [[ "$model" != 'Orange Pi 5' ]]; then
-        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5.$RESET" >&2
-        return 1
-    fi
+    orange_fill_ssh_opts "$target" 10
+    orange_assert_model "$target" || return 1
     mode="${1:-install}"
     [[ "$mode" == install || "$mode" == rollback ]] || return 1
     payload="$(base64 -w0 "$PROJECT_DIR/remote/wg/fix_opi_time.py")" || return 1
     utc_now="$(date -u '+%Y-%m-%d %H:%M:%S')"
-    echo -e "${CYAN}[OPi5] Настройка синхронизации времени ($mode) через sudo на ${wifi_target}...${RESET}"
-    ssh -tt -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlias=192.168.20.124 "$wifi_target" \
+    echo -e "${CYAN}[OPi5] Настройка синхронизации времени ($mode) через sudo на ${target}...${RESET}"
+    ssh -tt "${ORANGE_SSH_OPTS[@]}" "$target" \
         "sudo python3 -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"fix_opi_time.py\", \"exec\"))' '$mode' '$utc_now'"
 }
 
 # Копирует обновлённые модули remote/ на Orange Pi 5 и проверяет локальные selftest-ы без sudo.
 action_opi_remote_deploy() {
-    local target model remote_dir
-    local -a ssh_opts=(-o ConnectTimeout=10 -o StrictHostKeyChecking=yes)
+    local target remote_dir
+    local -a ORANGE_SSH_OPTS=()
     target="$(orange_ssh_target)" || return 1
-    if [[ "$target" == *@192.168.20.109 ]]; then
-        ssh_opts+=(-o HostKeyAlias=192.168.20.124)
-    fi
-    model="$(ssh -o BatchMode=yes "${ssh_opts[@]}" "$target" "tr -d '\000' </proc/device-tree/model")" || return 1
-    if [[ "$model" != 'Orange Pi 5' ]]; then
-        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}$RESET" >&2
-        return 1
-    fi
+    orange_fill_ssh_opts "$target" 10
+    orange_assert_model "$target" || return 1
     remote_dir="/home/work/AI_Video_Map1"
     echo -e "${CYAN}[OPi5] Копирую remote/ (протокол, агент, видео, wg-скрипты) на ${target}:${remote_dir}...${RESET}"
     tar -C "$PROJECT_DIR" -czf - \
@@ -630,26 +662,21 @@ action_opi_remote_deploy() {
         remote/drone_agent.py \
         remote/video_tx.py \
         remote/wg/fix_opi_time.py \
-        remote/wg/install_drone_agent_service.py | \
-        ssh "${ssh_opts[@]}" "$target" "mkdir -p '${remote_dir}/remote/wg' && tar -C '${remote_dir}' -xzf -" || return 1
+        remote/wg/install_drone_agent_service.py \
+        remote/wg/set_wg_keepalive.py | \
+        ssh "${ORANGE_SSH_OPTS[@]}" "$target" "mkdir -p '${remote_dir}/remote/wg' && tar -C '${remote_dir}' -xzf -" || return 1
     echo -e "${CYAN}[OPi5] Проверяю --selftest на борту...${RESET}"
-    ssh "${ssh_opts[@]}" "$target" \
-        "cd '${remote_dir}' && tmp/venv/bin/python3 -B remote/drone_agent.py --selftest && /usr/bin/python3 -B remote/video_tx.py --selftest"
+    ssh "${ORANGE_SSH_OPTS[@]}" "$target" \
+        "cd '${remote_dir}' && tmp/venv/bin/python3 -B remote/drone_agent.py --selftest && /usr/bin/python3 -B remote/video_tx.py --selftest && /usr/bin/python3 -B remote/wg/set_wg_keepalive.py --selftest"
 }
 
 # Устанавливает, проверяет или удаляет systemd-службу aivm-drone-agent.service на Orange Pi 5.
 action_opi_agent_service() {
-    local target model payload mode
-    local -a ssh_opts=(-o ConnectTimeout=10 -o StrictHostKeyChecking=yes)
+    local target payload mode
+    local -a ORANGE_SSH_OPTS=()
     target="$(orange_ssh_target)" || return 1
-    if [[ "$target" == *@192.168.20.109 ]]; then
-        ssh_opts+=(-o HostKeyAlias=192.168.20.124)
-    fi
-    model="$(ssh -o BatchMode=yes "${ssh_opts[@]}" "$target" "tr -d '\000' </proc/device-tree/model")" || return 1
-    if [[ "$model" != 'Orange Pi 5' ]]; then
-        echo -e "$RED[ОШИБКА] SSH ведёт не к Orange Pi 5: ${model}$RESET" >&2
-        return 1
-    fi
+    orange_fill_ssh_opts "$target" 10
+    orange_assert_model "$target" || return 1
     mode="${1:-status}"
     if [[ "$mode" != install && "$mode" != status && "$mode" != rollback ]]; then
         echo -e "$RED[ОШИБКА] Использование: ./run opi-agent-service [install|status|rollback]$RESET" >&2
@@ -657,12 +684,55 @@ action_opi_agent_service() {
     fi
     payload="$(base64 -w0 "$PROJECT_DIR/remote/wg/install_drone_agent_service.py")" || return 1
     if [[ "$mode" == status ]]; then
-        ssh "${ssh_opts[@]}" "$target" \
+        ssh "${ORANGE_SSH_OPTS[@]}" "$target" \
             "python3 -B -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"install_drone_agent_service.py\", \"exec\"))' status"
     else
         echo -e "${CYAN}[OPi5] Управление службой aivm-drone-agent.service ($mode) через sudo на ${target}...${RESET}"
-        ssh -tt "${ssh_opts[@]}" "$target" \
+        ssh -tt "${ORANGE_SSH_OPTS[@]}" "$target" \
             "sudo python3 -B -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"install_drone_agent_service.py\", \"exec\"))' '$mode'"
+    fi
+}
+
+# Обновляет PersistentKeepalive в /etc/wireguard/wg-drone.conf и живом wg-drone на OPi5 без разрыва SSH.
+action_opi_wg_keepalive() {
+    local target payload arg cli_args
+    local -a ORANGE_SSH_OPTS=()
+    target="$(orange_ssh_target)" || return 1
+    orange_fill_ssh_opts "$target" 10
+    orange_assert_model "$target" || return 1
+    arg="${1:-10}"
+    if [[ "$arg" == status || "$arg" == rollback ]]; then
+        cli_args="--board $arg"
+    elif [[ "$arg" =~ ^[0-9]+$ ]] && (( arg >= 10 && arg <= 60 )); then
+        cli_args="--board install --keepalive $arg"
+    else
+        echo -e "$RED[ОШИБКА] Использование: ./run opi-wg-keepalive [10..60|status|rollback]$RESET" >&2
+        return 2
+    fi
+    payload="$(base64 -w0 "$PROJECT_DIR/remote/wg/set_wg_keepalive.py")" || return 1
+    echo -e "${CYAN}[OPi5] Управление WireGuard PersistentKeepalive ($arg) через sudo на ${target}...${RESET}"
+    ssh -tt "${ORANGE_SSH_OPTS[@]}" "$target" \
+        "sudo python3 -B -c 'import base64; exec(compile(base64.b64decode(\"${payload}\"), \"set_wg_keepalive.py\", \"exec\"))' $cli_args"
+}
+
+# Обновляет PersistentKeepalive в локальных конфигах и живом pc_wg0 на ноутбуке.
+action_wg_keepalive() {
+    local sec="${1:-10}" opi_conf pc_conf
+    if [[ ! "$sec" =~ ^[0-9]+$ ]] || (( sec < 10 || sec > 60 )); then
+        echo -e "$RED[ОШИБКА] Использование: ./run wg-keepalive [10..60]$RESET" >&2
+        return 2
+    fi
+    opi_conf="${PROJECT_DIR}/tmp/wg_secrets/opi5_wg0.conf"
+    pc_conf="${PROJECT_DIR}/tmp/wg_secrets/pc_wg0.conf"
+    if [[ -f "$opi_conf" ]]; then
+        python3 -B "${PROJECT_DIR}/remote/wg/set_wg_keepalive.py" --local-file "$opi_conf" --keepalive "$sec" || return 1
+    fi
+    if [[ -f "$pc_conf" ]]; then
+        echo -e "${CYAN}[WG] Обновление ${pc_conf} и живого pc_wg0 до PersistentKeepalive=${sec} (нужен sudo)...${RESET}"
+        sudo python3 -B "${PROJECT_DIR}/remote/wg/set_wg_keepalive.py" --apply-pc --conf "$pc_conf" --iface pc_wg0 --keepalive "$sec"
+    else
+        echo -e "$RED[ОШИБКА] Не найден ${pc_conf}$RESET" >&2
+        return 1
     fi
 }
 
@@ -832,6 +902,123 @@ action_wg_route_vps() {
     ip route get "${vps_ip}"
 }
 
+# Увеличение или откат системных лимитов inotify (нужен sudo).
+# Устраняет ошибки "no space left on device" в watchers у Antigravity и VS Code.
+action_fix_inotify() {
+    local mode conf backup_dir backup_file ts cur_w cur_i
+    mode="${1:-install}"
+    conf="/etc/sysctl.d/99-inotify.conf"
+    backup_dir="${PROJECT_DIR}/tmp/backups"
+    ts="$(date +%Y%m%d_%H%M%S)"
+
+    cur_w="$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo '?')"
+    cur_i="$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo '?')"
+    echo -e "${CYAN}[INOTIFY] Было: max_user_watches=${cur_w}, max_user_instances=${cur_i}${RESET}"
+
+    if [[ "${mode}" == "rollback" ]]; then
+        if [[ -f "${conf}" ]]; then
+            mkdir -p "${backup_dir}"
+            backup_file="${backup_dir}/99-inotify.conf.rollback_${ts}"
+            cp "${conf}" "${backup_file}" || {
+                echo -e "${RED}[ОШИБКА] Не удалось сохранить копию ${conf}${RESET}" >&2
+                return 1
+            }
+            echo -e "${YELLOW}[INOTIFY] Резервная копия перед откатом: ${backup_file}${RESET}"
+            sudo rm -f "${conf}" || return 1
+            echo -e "${GREEN}[INOTIFY] Файл ${conf} удалён. Применяю системные значения...${RESET}"
+            sudo sysctl -w fs.inotify.max_user_watches=65536 fs.inotify.max_user_instances=128 >/dev/null || return 1
+        else
+            echo -e "${YELLOW}[INOTIFY] Файл ${conf} не найден — откатывать нечего.${RESET}"
+        fi
+    else
+        if [[ -f "${conf}" ]]; then
+            mkdir -p "${backup_dir}"
+            backup_file="${backup_dir}/99-inotify.conf.${ts}"
+            cp "${conf}" "${backup_file}" || {
+                echo -e "${RED}[ОШИБКА] Не удалось сохранить резервную копию ${conf}${RESET}" >&2
+                return 1
+            }
+            echo -e "${YELLOW}[INOTIFY] Резервная копия старого файла: ${backup_file}${RESET}"
+        fi
+        echo -e "${CYAN}[INOTIFY] Записываю ${conf} (нужен sudo)...${RESET}"
+        printf '%s\n' \
+            '# AI_Video_Map: увеличение лимитов inotify для Antigravity и VS Code' \
+            'fs.inotify.max_user_watches=524288' \
+            'fs.inotify.max_user_instances=1024' \
+            | sudo tee "${conf}" >/dev/null || {
+                echo -e "${RED}[ОШИБКА] Не удалось записать ${conf}${RESET}" >&2
+                return 1
+            }
+        echo -e "${CYAN}[INOTIFY] Применяю ${conf}...${RESET}"
+        sudo sysctl -p "${conf}" || {
+            echo -e "${RED}[ОШИБКА] Не удалось применить ${conf}${RESET}" >&2
+            return 1
+        }
+    fi
+
+    cur_w="$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo '?')"
+    cur_i="$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo '?')"
+    echo -e "${GREEN}[INOTIFY] Стало: max_user_watches=${cur_w}, max_user_instances=${cur_i}${RESET}"
+}
+
+# Выкатка безопасных исходников веб-пульта vd/ на VPS (/home/work/aivm-vd).
+# Не трогает базу данных data/, скриншоты, секреты и не запускает sudo.
+action_vd_deploy() {
+    local target dst
+    target="${1:-oleg@46.8.221.179}"
+    dst="/home/work/aivm-vd"
+    echo -e "${CYAN}[VD] Выкатка веб-пульта на ${target}:${dst}...${RESET}"
+    ssh "${target}" "mkdir -p '${dst}/vd' '${dst}/remote'" || {
+        echo -e "${RED}[ОШИБКА] Не удалось создать каталоги на ${target}${RESET}" >&2
+        return 1
+    }
+    tar -C "${PROJECT_DIR}" \
+        --exclude='vd/data' \
+        --exclude='vd/__pycache__' \
+        --exclude='vd/*.sqlite3*' \
+        --exclude='*.pyc' \
+        -cf - vd remote/__init__.py remote/protocol.py remote/ui_config.json \
+        | ssh "${target}" "tar -C '${dst}' -xf - && chmod +x '${dst}/vd/deploy/enable_vps.sh'" || {
+            echo -e "${RED}[ОШИБКА] Ошибка при копировании файлов на ${target}${RESET}" >&2
+            return 1
+        }
+    echo -e "${CYAN}[VD] Прогон модульных тестов (без ffmpeg) на VPS...${RESET}"
+    ssh "${target}" "cd '${dst}' && python3 -m unittest vd.test_db vd.test_bridge vd.test_server -v" || {
+        echo -e "${RED}[ОШИБКА] Тесты на VPS не прошли${RESET}" >&2
+        return 1
+    }
+    echo -e "${GREEN}[ГОТОВО] Файлы обновлены в ${target}:${dst}${RESET}"
+    echo -e "${YELLOW}[ДАЛЕЕ] Для включения автозагрузки и https://systemio.ru/vd/ выполни:${RESET}"
+    echo "  ./run vd-enable"
+}
+
+# Включает автозапуск aivm-vd.service и https://systemio.ru/vd/ на VPS.
+# На 46.8.221.179 у oleg нет группы sudo, поэтому по умолчанию заходим как root (по паролю)
+# напрямую через ssh -tt (без пайпа tee, чтобы ввод пароля работал штатно).
+action_vd_enable() {
+    local target dst rc
+    target="${1:-root@46.8.221.179}"
+    dst="/home/work/aivm-vd"
+    : > "${LOG_FILE}"
+    echo -e "${CYAN}[$(date '+%Y-%m-%d %H:%M:%S')] Старт действия: vd-enable (${target})${RESET}" | tee -a "${LOG_FILE}"
+    echo -e "${YELLOW}[VD] Введи пароль root на VPS (${target}).${RESET}" | tee -a "${LOG_FILE}"
+    if ssh -tt -o ConnectTimeout=10 "${target}" \
+        "test -f '${dst}/vd/deploy/enable_vps.sh' && bash '${dst}/vd/deploy/enable_vps.sh'"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    if [[ ${rc} -eq 0 ]]; then
+        echo -e "${GREEN}[ГОТОВО] Веб-пульт запущен в автозагрузке: https://systemio.ru/vd/${RESET}" | tee -a "${LOG_FILE}"
+        ssh -o BatchMode=yes -o ConnectTimeout=8 "oleg@46.8.221.179" \
+            "systemctl is-enabled aivm-vd.service && systemctl is-active aivm-vd.service && curl -fsS http://127.0.0.1:8092/health && echo" \
+            2>&1 | tee -a "${LOG_FILE}" || true
+    else
+        echo -e "${RED}[ОШИБКА] vd-enable завершился с кодом ${rc}. Проверь пароль root на VPS и лог: ${LOG_FILE}${RESET}" | tee -a "${LOG_FILE}"
+    fi
+    return "${rc}"
+}
+
 ACTION="${1:-help}"
 shift || true
 
@@ -940,6 +1127,9 @@ case "${ACTION}" in
         ;;
     opi-agent-service)
         run_logged action_opi_agent_service "$@"
+        ;;
+    opi-wg-keepalive)
+        run_logged action_opi_wg_keepalive "$@"
         ;;
     opi-wifi-fix-rollback)
         run_logged action_opi_wifi fix-rollback
@@ -1076,6 +1266,9 @@ case "${ACTION}" in
     wg-gen)
         run_logged python3 -B -u "${PROJECT_DIR}/remote/wg/gen_configs.py" "$@"
         ;;
+    wg-keepalive)
+        run_logged action_wg_keepalive "$@"
+        ;;
     wg-install-pc)
         run_logged bash -c 'set -euo pipefail; echo "[WG] Установка wireguard-tools на ПК (нужен sudo)..."; sudo apt-get update && sudo apt-get install -y wireguard-tools'
         ;;
@@ -1093,6 +1286,18 @@ case "${ACTION}" in
         ;;
     wg-unroute-vps)
         run_logged bash -c 'set -euo pipefail; WG_CONF="'"${PROJECT_DIR}"'/tmp/wg_secrets/pc_wg0.conf"; VPS_IP="${1:-$(awk -F"[= :]+" "/^Endpoint/{print \$2; exit}" "$WG_CONF" 2>/dev/null || true)}"; test -n "${VPS_IP}" || { echo "[ОШИБКА] Укажи VPS_IP первым аргументом или проверь $WG_CONF"; exit 1; }; echo "[WG] Удаление временного маршрута ${VPS_IP}/32..."; sudo ip route del "${VPS_IP}/32" || true; ip route get "${VPS_IP}"' -- "$@"
+        ;;
+    fix-inotify)
+        run_logged action_fix_inotify install
+        ;;
+    fix-inotify-rollback)
+        run_logged action_fix_inotify rollback
+        ;;
+    vd-deploy)
+        run_logged action_vd_deploy "$@"
+        ;;
+    vd-enable)
+        action_vd_enable "$@"
         ;;
     help|-h|--help)
         run_logged show_help
